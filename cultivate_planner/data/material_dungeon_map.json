@@ -1,0 +1,262 @@
+{
+  "schema_version": 1,
+  "description": "绝区零 1.0~3.x 养成材料 → OneDragon compendium_data.yml 副本映射表（与 assets/game_data/compendium_data.yml 对齐）",
+  "special_materials": [
+    "「仓鼠笼」访问器",
+    "仓鼠笼访问器"
+  ],
+  "denny_names": [
+    "丁尼"
+  ],
+  "denny_ids": [
+    10
+  ],
+  "exp_families": {
+    "agent_exp": {
+      "label": "代理人经验",
+      "category": "agent_exp",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "基础材料",
+      "mission_name": "调查专项",
+      "items": [
+        {"tier": 1, "exp": 100, "name": "见习调查员记录", "item_ids": [300001]},
+        {"tier": 2, "exp": 600, "name": "正式调查员记录", "item_ids": [300002]},
+        {"tier": 3, "exp": 3000, "name": "资深调查员记录", "item_ids": [300003]}
+      ]
+    },
+    "weapon_exp": {
+      "label": "音擎经验",
+      "category": "weapon_exp",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "基础材料",
+      "mission_name": "音擎专项",
+      "items": [
+        {"tier": 1, "exp": 100, "name": "音擎蓄电池", "item_ids": [301001]},
+        {"tier": 2, "exp": 600, "name": "变频音擎电源", "item_ids": [301002]},
+        {"tier": 3, "exp": 3000, "name": "音擎能源模块", "item_ids": [301003]}
+      ]
+    }
+  },
+  "tiered_families": [
+    {
+      "family_key": "cert_attack",
+      "label": "强攻认证章",
+      "category": "agent_cert",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人晋升",
+      "mission_name": "强攻演练",
+      "tiers": ["初阶强攻认证章", "高阶强攻认证章", "先行者认证章"]
+    },
+    {
+      "family_key": "cert_stun",
+      "label": "击破认证章",
+      "category": "agent_cert",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人晋升",
+      "mission_name": "击破演练",
+      "tiers": ["初阶击破认证章", "高阶击破认证章", "破阵者认证章"]
+    },
+    {
+      "family_key": "cert_anomaly",
+      "label": "异常认证章",
+      "category": "agent_cert",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人晋升",
+      "mission_name": "异常演练",
+      "tiers": ["初阶异常认证章", "高阶异常认证章", "掌控者认证章"]
+    },
+    {
+      "family_key": "cert_support",
+      "label": "支援认证章",
+      "category": "agent_cert",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人晋升",
+      "mission_name": "支援演练",
+      "tiers": ["初阶支援认证章", "高阶支援认证章", "统御者认证章"]
+    },
+    {
+      "family_key": "cert_defense",
+      "label": "防护认证章",
+      "category": "agent_cert",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人晋升",
+      "mission_name": "防护演练",
+      "tiers": ["初阶防护认证章", "高阶防护认证章", "捍卫者认证章"]
+    },
+    {
+      "family_key": "cert_rupture",
+      "label": "命破认证章",
+      "category": "agent_cert",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人晋升",
+      "mission_name": "命破演练",
+      "tiers": ["初阶命破认证章", "高阶命破认证章", "裁决者认证章"]
+    },
+    {
+      "family_key": "cert_edge",
+      "label": "锋御认证章",
+      "category": "agent_cert",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人晋升",
+      "mission_name": "锋御演练",
+      "tiers": ["初阶锋御认证章", "高阶锋御认证章", "执锋者认证章"]
+    },
+    {
+      "family_key": "chip_physical",
+      "label": "物理芯片",
+      "category": "skill_chip",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人技能",
+      "mission_name": "刚性测试",
+      "tiers": ["基础物理芯片", "进阶物理芯片", "特化物理芯片"]
+    },
+    {
+      "family_key": "chip_burn",
+      "label": "引燃芯片",
+      "category": "skill_chip",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人技能",
+      "mission_name": "升温测试",
+      "tiers": ["基础引燃芯片", "进阶引燃芯片", "特化引燃芯片"]
+    },
+    {
+      "family_key": "chip_freeze",
+      "label": "冰结芯片",
+      "category": "skill_chip",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人技能",
+      "mission_name": "冰结测试",
+      "tiers": ["基础冰结芯片", "进阶冰结芯片", "特化冰结芯片"]
+    },
+    {
+      "family_key": "chip_shock",
+      "label": "电击芯片",
+      "category": "skill_chip",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人技能",
+      "mission_name": "电流测试",
+      "tiers": ["基础电击芯片", "进阶电击芯片", "特化电击芯片"]
+    },
+    {
+      "family_key": "chip_ether",
+      "label": "以太芯片",
+      "category": "skill_chip",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人技能",
+      "mission_name": "共鸣测试",
+      "tiers": ["基础以太芯片", "进阶以太芯片", "特化以太芯片"]
+    },
+    {
+      "family_key": "chip_wind",
+      "label": "风蚀芯片",
+      "category": "skill_chip",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人技能",
+      "mission_name": "风切测试",
+      "tiers": ["基础风蚀芯片", "进阶风蚀芯片", "特化风蚀芯片"]
+    },
+    {
+      "family_key": "chip_lumen",
+      "label": "流明芯片",
+      "category": "skill_chip",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "代理人技能",
+      "mission_name": "琢光测试",
+      "tiers": ["基础流明芯片", "进阶流明芯片", "特化流明芯片"]
+    },
+    {
+      "family_key": "wmod_attack",
+      "label": "强攻组件",
+      "category": "weapon_mod",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "音擎改装",
+      "mission_name": "强攻极片试验",
+      "tiers": ["强攻组件", "增强型强攻组件", "特化型强攻组件"]
+    },
+    {
+      "family_key": "wmod_stun",
+      "label": "击破组件",
+      "category": "weapon_mod",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "音擎改装",
+      "mission_name": "击破振膜试验",
+      "tiers": ["击破组件", "增强型击破组件", "特化型击破组件"]
+    },
+    {
+      "family_key": "wmod_anomaly",
+      "label": "异常组件",
+      "category": "weapon_mod",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "音擎改装",
+      "mission_name": "异常磁体试验",
+      "tiers": ["异常组件", "增强型异常组件", "特化型异常组件"]
+    },
+    {
+      "family_key": "wmod_support",
+      "label": "支援组件",
+      "category": "weapon_mod",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "音擎改装",
+      "mission_name": "支援分频试验",
+      "tiers": ["支援组件", "增强型支援组件", "特化型支援组件"]
+    },
+    {
+      "family_key": "wmod_defense",
+      "label": "防护组件",
+      "category": "weapon_mod",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "音擎改装",
+      "mission_name": "防护音圈试验",
+      "tiers": ["防护组件", "增强型防护组件", "特化型防护组件"]
+    },
+    {
+      "family_key": "wmod_rupture",
+      "label": "命破组件",
+      "category": "weapon_mod",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "音擎改装",
+      "mission_name": "命破共鸣试验",
+      "tiers": ["命破组件", "增强型命破组件", "特化型命破组件"]
+    },
+    {
+      "family_key": "wmod_edge",
+      "label": "锋御组件",
+      "category": "weapon_mod",
+      "dungeon_category": "实战模拟室",
+      "mission_type_name": "音擎改装",
+      "mission_name": "锋御耦合试验",
+      "tiers": ["锋御组件", "增强型锋御组件", "特化型锋御组件"]
+    }
+  ],
+  "expert_challenge_materials": {
+    "高维数据：凶刑讣告": "恶名·杜拉罕",
+    "高维数据：殷红震慑": "祸首·通缉打手",
+    "高维数据：追袭骸影": "恶名·装甲哈提",
+    "高维数据：钢铁恶意": "汉斯·蓄能型",
+    "高维数据：毁荡突进": "「提丰·重击者型」",
+    "高维数据：拳坠如陨": "蛮横力士",
+    "高维数据：潜袭魅影": "多佩冈亚·简",
+    "高维数据：游鳞雷动": "色雷斯人",
+    "高维数据：索命切割": "伐木机",
+    "高维数据：鞘翅秽种": "秽息蚀者·阿瓦鲁斯",
+    "高维数据：诡运毒锋": "牲鬼·凶魁愚者",
+    "高维数据：蚀梦残铁": "秽蚀·狛野真斗",
+    "高维数据：淬刺蚀芯": "秽息行者·蝎骸",
+    "高维数据：喋血秽羽": "牲鬼·卫律使者",
+    "高维数据：深蚀回路": "空域戒戍者",
+    "高维数据：拟造核心": "「征服者」"
+  },
+  "notorious_hunt_materials": {
+    "腥风之握": "初生死路屠夫",
+    "活态驱动": "未知复合侵蚀体",
+    "终幕舞鞋": "冥宁芙·双子",
+    "猩红引擎": "「霸主侵蚀体·庞培」",
+    "狂信之塑": "牲鬼·布林格",
+    "塑炼遗蜕": "秽息司祭",
+    "秽红晶刺": "彷徨猎手",
+    "浊纹晶质": "魇缚者·叶释渊",
+    "吮髓之棘": "猎血清道夫",
+    "刻命残蜕": "基塔布鲁",
+    "赝造离核": "库萨里库"
+  }
+}

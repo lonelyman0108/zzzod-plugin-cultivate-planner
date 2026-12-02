@@ -1,0 +1,119 @@
+"""粘贴或从文件导入浏览器采集快照 JSON（cultivate_snapshot_v1）的对话框。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout
+from qfluentwidgets import (
+    CaptionLabel,
+    FluentIcon,
+    MessageBoxBase,
+    PlainTextEdit,
+    PushButton,
+    SubtitleLabel,
+)
+
+from ..core.snapshot import CultivateSnapshot, SnapshotParseError
+
+
+class SnapshotImportDialog(MessageBoxBase):
+    """手动粘贴 JSON 或选择本地 JSON 文件导入养成快照。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.parsed_snapshot: CultivateSnapshot | None = None
+
+        self.viewLayout.addWidget(SubtitleLabel('导入官方养成快照 JSON', self))
+
+        tip = CaptionLabel(
+            '在浏览器打开绝区零官方养成指南页（act.mihoyo.com/zzz/gt/character-builder-h/index.html），\n'
+            '点击脚本猫浮窗「一键采集并复制 JSON」后，粘贴到下方或直接点击「读取剪贴板」。\n'
+            '（纯本地离线解析，不监听端口、不含任何账号 Cookie）',
+            self,
+        )
+        tip.setWordWrap(True)
+        self.viewLayout.addWidget(tip)
+
+        btn_row = QHBoxLayout()
+        self.paste_btn = PushButton(FluentIcon.PASTE, '读取剪贴板', self)
+        self.paste_btn.clicked.connect(self._on_paste_clipboard)
+        btn_row.addWidget(self.paste_btn)
+
+        self.file_btn = PushButton(FluentIcon.FOLDER, '从 JSON 文件加载', self)
+        self.file_btn.clicked.connect(self._on_open_file)
+        btn_row.addWidget(self.file_btn)
+        btn_row.addStretch(1)
+        self.viewLayout.addLayout(btn_row)
+
+        self.json_edit = PlainTextEdit(self)
+        self.json_edit.setPlaceholderText('粘贴 {"schema": "cultivate_snapshot_v1", ...} JSON 内容...')
+        self.json_edit.setFixedHeight(200)
+        self.json_edit.textChanged.connect(self._on_text_changed)
+        self.viewLayout.addWidget(self.json_edit)
+
+        self.status_label = CaptionLabel('等待粘贴快照 JSON...', self)
+        self.status_label.setWordWrap(True)
+        self.viewLayout.addWidget(self.status_label)
+
+        self.yesButton.setText('确认导入')
+        self.cancelButton.setText('取消')
+        self.widget.setMinimumWidth(540)
+
+    def _on_paste_clipboard(self) -> None:
+        cb = QApplication.clipboard()
+        text = cb.text() if cb is not None else ''
+        if not text.strip():
+            self._set_error('剪贴板当前为空，请先在浏览器中点击脚本猫的「采集库存并复制 JSON」。')
+            return
+        self.json_edit.setPlainText(text)
+
+    def _on_open_file(self) -> None:
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            '选择养成快照 JSON 文件',
+            '',
+            'JSON 文件 (*.json);;所有文件 (*)',
+        )
+        if not file_path:
+            return
+        try:
+            content = Path(file_path).read_text(encoding='utf-8')
+            self.json_edit.setPlainText(content)
+        except OSError as exc:
+            self._set_error(f'读取文件失败：{exc}')
+
+    def _on_text_changed(self) -> None:
+        raw = self.json_edit.toPlainText().strip()
+        if not raw:
+            self.parsed_snapshot = None
+            self.status_label.setStyleSheet('')
+            self.status_label.setText('等待粘贴快照 JSON...')
+            return
+        try:
+            snap = CultivateSnapshot.from_json_text(raw)
+        except SnapshotParseError as exc:
+            self.parsed_snapshot = None
+            self._set_error(str(exc))
+            return
+        self.parsed_snapshot = snap
+        role_txt = (
+            f'{snap.role.nickname} ({snap.role.region}, Lv.{snap.role.level})'
+            if snap.role
+            else '未含角色昵称'
+        )
+        self.status_label.setStyleSheet('color: #107c10;')
+        self.status_label.setText(
+            f'✅ 快照格式有效：{role_txt} | 代理人 {len(snap.avatars)} 位'
+            f' | 背包库存 {len(snap.inventory_by_name)} 项 | 核心材料映射 {len(snap.avatar_materials)} 位'
+        )
+
+    def _set_error(self, msg: str) -> None:
+        self.status_label.setStyleSheet('color: #c42b1c;')
+        self.status_label.setText(f'❌ {msg}')
+
+    def validate(self) -> bool:
+        if self.parsed_snapshot is not None:
+            return True
+        self._on_text_changed()
+        return self.parsed_snapshot is not None

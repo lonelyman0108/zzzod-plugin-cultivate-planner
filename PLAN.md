@@ -1,0 +1,95 @@
+# zzzod-plugin-cultivate-planner 全生命周期项目计划
+
+> 项目目标：为 `ZenlessZoneZero-OneDragon` 开发第三方插件 **养成材料规划（`cultivate_planner`）** 与配套浏览器脚本猫采集器。用户在真实浏览器打开绝区零官方养成指南页一键采集当前代理人练度、音擎与真实背包库存 JSON 并复制，粘贴至 OneDragon 插件后**纯离线自由调整多角色目标等级与策略**，自动计算净缺口与副本刷取次数并一键无损写入一条龙「体力计划」与「恶名狩猎计划」（无端口监听、不保存任何账号 Cookie）。
+
+- **工作目录**：`zzzod-plugin-cultivate-planner/`（仓库根目录）
+- **插件 ID (`APP_ID`)**：`cultivate_planner`
+- **插件显示名 (`APP_NAME`)**：`养成材料规划`
+- **目标兼容**：OneDragon 源码版 + RuntimeLauncher EXE 打包版（零网络、零端口监听、零第三方额外依赖）
+
+---
+
+## 阶段总览
+
+| 阶段 | 名称 | 当前状态 | 说明 |
+|---|---|---|---|
+| Phase 0 | 环境搭建与官方插件规范对齐 | ✅ 已完成 | Mac Python 3.11 venv、目录规范、API 与插件规范核验 |
+| Phase 1 | 数据采集方案验证与路线拍板 | ✅ 已完成 | 真号 PoC 探明纯 Python 直连触发 `10035` 风控；拍板「浏览器脚本猫一键采集复制 JSON → 手动粘贴导入插件（无监听）」 |
+| Phase 2 | 离线逐级消耗引擎 + 快照解析 + 核算引擎 | ✅ 已完成 | 核验游戏解包逐级消耗表、实现 `offline_cost.py`、`snapshot.py`、3 合 1 低阶余量抵扣、拆卡与恶名狩猎分流 |
+| Phase 3 | OneDragon 计划桥接层（`bridge/`） | ✅ 已完成 | 同进程读写 `ChargePlanConfig` / `NotoriousHuntConfig`、`plan_id` 托管替换、本地快照持久化 |
+| Phase 4 | 浏览器脚本猫采集器 + PySide6 离线规划界面 | ✅ 已完成 | `userscript/zzz-onedragon-cultivate-exporter.user.js` + `SnapshotImportDialog` + `CultivatePlannerInterface` + `preview_ui.py` |
+| Phase 5 | 插件装配与商店契约校验 | ✅ 已完成 | `plugin.json` (`risk: ["clipboard"]`) / `const.py` / `factory.py` / `app.py` / `app_setting.py` + 24 项单测 & `ruff` & `node --check` 全绿 |
+| Phase 6 | 真实浏览器采集实测、体验优化与 Windows 端验收 | 🔄 体验优化与 Mac 渲染自检完成，待 Win 验收 | 真号采集全通 + 脚本 v0.2（等级/突破/专武展示、一键 S/A/全部/未满级勾选）+ 专武策略（含仓库未装备专武）+ 插件分段式界面重构；待同步 Windows 验收 |
+
+---
+
+## Phase 0~1：规范调研与采集路线验证
+
+- [x] 完成 OneDragon 插件架构、计划 schema、数据源、跨平台环境四维调研
+- [x] 真号 PoC 验证国服扫码登录、`getUserGameRolesByCookie`、`badge` 换 `e_nap_token`、`getFp` 消除 `10041`，实测探明 `avatar_basic_list` / `item_list` 触发 `10035` 风控门控
+- [x] 确认采用 **方案 A（无监听）**：真实浏览器官方养成页 + 脚本猫采集复制 `cultivate_snapshot_v1` JSON → 粘贴至插件纯离线核算
+
+**验证结果**：已避开纯 Python 直连风控与无 `QtWebEngine` 打包限制；插件本身不再保存 Cookie，也不监听任何本地端口。  
+**阻塞项**：无
+
+---
+
+## Phase 2~3：核心离线计算引擎与 OneDragon 桥接层
+
+- [x] 从 `zzz-nanoka-data-0delay` 核验绝区零精确逐级消耗表（代理人 S/A 1→60 900k EXP + 800k 丁尼、普通技 1→12 500k 丁尼、核心技 0→F 405k 丁尼 + 60 高维 + 9 周本、音擎 S/A/B 600k/480k/360k EXP）
+- [x] 实现 `cultivate_planner/core/offline_cost.py`（含 7 特性 / 7 属性完整 3.x 映射与 10/20/30/40/50 突破边界判断）
+- [x] 实现 `cultivate_planner/core/snapshot.py`（`cultivate_snapshot_v1` JSON 解析、序列化、`plan_from_snapshot` 0ms 离线核算入口）
+- [x] 增强 `cultivate_planner/core/calculator.py` 与 `material_map.py`：支持按规范化中文名匹配库存、自动把同家族未消耗的绿/蓝余量纳入 3:1 向上合成抵扣、51 个副本坐标全部通过 OneDragon `CompendiumService` 校验
+- [x] 实现 `cultivate_planner/bridge/plan_sync.py` 与 `state_store.py`（托管 `plan_id` 增量替换 + 本地快照持久化）
+
+**验证结果**：`test_calculator.py`、`test_material_map.py`、`test_offline_snapshot.py`、`test_plan_sync.py` 全绿。  
+**阻塞项**：无
+
+---
+
+## Phase 4~5：脚本猫采集器、PySide6 界面与插件装配
+
+- [x] 编写 `userscript/zzz-onedragon-cultivate-exporter.user.js`：
+  - `@run-at document-start` 只读嗅探官方页面 `fetch` / `XMLHttpRequest` 的 `uid`/`region`/`x-rpc-*` 请求头，复用真实浏览器登录态与设备指纹
+  - 浮窗一键读取全量代理人与音擎，勾选目标角色后用 `1→60 / 1→12 / 1→7` 只读探针获取每角色专属高维数据/周本材料映射及全三阶真实背包库存
+  - 一键复制脱敏 `cultivate_snapshot_v1` JSON 到剪贴板（支持下载 `.json` 文件兜底，不含任何 Cookie）
+- [x] 改造 `cultivate_planner/ui/planner_interface.py` 与 `snapshot_import_dialog.py`：
+  - 支持「从剪贴板一键导入」与「粘贴 / 导入 JSON 文件」
+  - 导入后自动预填勾选角色并 0ms 离线核算；调整目标等级、技能、核心技、音擎或换算策略均即时重算
+  - 一键写入同进程 `ChargePlanConfig` 与 `NotoriousHuntConfig`
+- [x] 更新 `cultivate_planner/app.py`、`plugin.json`（`risk: ["clipboard"]`）、`scripts/preview_ui.py`、`README.md`
+
+**验证结果**：
+- `pytest -q tests`：**23 passed in 0.60s**（含无头 PySide6 导入快照 → 自动离线核算 → 写入真实 YAML 端到端测试）
+- `ruff check cultivate_planner scripts tests`：**All checks passed!**
+- `node --check userscript/zzz-onedragon-cultivate-exporter.user.js`：**JS syntax OK!**
+
+**阻塞项**：无
+
+---
+
+## Phase 6：真实浏览器采集实测与 Windows 端集成验收
+
+- [x] 在真实已登录 Chrome 官方养成指南页注入运行 `userscript/zzz-onedragon-cultivate-exporter.user.js`，全流程采集 64 位代理人（已拥有 33）、106 把音擎（已持有 63）、36 项真实库存与 5 位角色核心材料映射（零风控，输出 `cultivate_snapshot_v1` 30.4 KB）
+- [x] 真号数据实锤核验全部 4 项边界点：
+  1. 浏览器原生会话 + `act-api-takumi.mihoyo.com` 稳定无 `10035`；修复非聚焦标签页 `navigator.clipboard.writeText` 阻塞问题并增加同步「复制 JSON」按钮与 15s 请求超时
+  2. 6 影画角色技能等级（妮可 `[14,11,11,11,11]`、露西 `[14,14,13,14,14]`、未升级 6 影角色 `[5,5,5,5,5]`）实锤包含 `+4` 影画追加，`strip_mindscape_bonus=True` 完全正确
+  3. 音擎突破档实锤为 0-based（`0..5`，如 40 级未突破 `promotes=3`、已突破 `promotes=4`），与 `offline_cost.py` 100% 对齐；并补充由 `consume - need_get` 反推绿/蓝经验书紫等效库存
+  4. 23 条生成的体力计划全部通过 OneDragon `ChargePlanConfig.validate_item()` 校验；3.4 极新 BOSS 材料（`高维数据：劣梦残纱`、`劫日凶刃`）因 OneDragon 主仓 `compendium_data.yml` 尚未收录，被安全拦截并清晰告警
+- [x] 脚本猫采集器 v0.2 优化（`userscript/zzz-onedragon-cultivate-exporter.user.js`）：
+  - 宽屏卡片行展示每位代理人的稀有度（S/A）、影画、等级/突破上限（`Lv.50/50 待突破` vs `Lv.40/50` vs `Lv.60 满级`）、核心技、剥离影画后的基础技能与专属音擎状态（已装备 / 仓库已持有未装备 / 未持有）
+  - 新增分组筛选（已拥有 / S 级 / A 级 / 未满级 / 未拥有）、等级升降序切换与一键勾选（全选 S 级 / 全选 A 级 / 全选全部 / 仅选未满级 / 清空）及采集进度条/中途停止
+  - 默认勾选「仅核算专属音擎（含仓库未装备）」，探针优先拉取专属音擎改装组件库存并写入 `weapon_policy: "signature_only"`
+- [x] 核心专武策略与未装备专武核算（`models.py` / `offline_cost.py` / `snapshot.py` / `config.py`）：
+  - 新增 `WeaponPlanPolicy`（默认 `SIGNATURE_ONLY`、支持 `SIGNATURE_OR_EQUIPPED` / `EQUIPPED_ONLY` 0ms 切换）与统一解析函数 `resolve_effective_weapon()`
+  - 持有但未装备的专属音擎自动按仓库最高 `(level, promotes)` 起点计入；未持有专武默认跳过；修复同款多把音擎时装备 Lv.0 错配 Lv.60 的边界问题
+- [x] 插件界面与显示逻辑重构（`planner_interface.py` / `target_edit_dialog.py` / `preview_ui.py`）：
+  - 顶部统一导入/一键写入操作栏 + 4 项核心 KPI 指标卡（预计电量/天数、目标进度、体力计划条数、恶名狩猎条数）+ 去重核算提示横幅
+  - 改为 `SegmentedWidget` 4 分页工作区（`培养目标` / `刷本计划` / `材料缺口` / `核算与写入设置`），消除多层大表格纵向堆叠
+  - 目标页新增快速批量导入（S/A/全部/未满级）、批量预设/清理已达标、音擎策略快捷切换、搜索与筛选，并清晰展示当前→目标等级/突破/基础技/专武状态
+  - 材料页默认开启「仅显示有缺口材料」+ 分类筛选 + 数值右对齐与缺口高亮；完成 `--demo` 与 `--live` 无头渲染截图自检（修复表格重绘残留控件与 PySide6 对齐弃用告警）
+- [ ] 将仓库同步至 Windows 端 OneDragon `plugins/.dev/zzzod-plugin-cultivate-planner/`
+- [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、一键写入后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
+
+**验证结果**：真号浏览器全链路采集 + 无头渲染 4 分页截图自检全通过；`pytest` **24 passed (0 warnings)**、`ruff` 零告警、`node --check` 通过。  
+**阻塞项**：待同步至 Windows 端 OneDragon 实机验收 GUI 集成与热重载
