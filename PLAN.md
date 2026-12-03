@@ -102,8 +102,12 @@
   - **核心串行排程引擎与周本配额修复**：新增 `PlanScheduleMode`（`AGGREGATE` / `SEQUENTIAL_AGENT`）、`CommonResourcePriority`（默认 `DENNY_GLOBAL_LAST`，支持 `DENNY_AND_EXP_GLOBAL_LAST` / `FOLLOW_AGENT`）与 `DeepPursuitScope`（`DISABLED` / `FIRST_AGENT` / `ALL_AGENTS`，向后兼容旧 `allow_deep_pursuit`）；实现跨代理人串行库存池、`CONSERVATIVE_UP` 按需最小合成（保留 `mod 3` 余数给后序代理人）与全类别刷本余料结转（不污染真实背包显示，保证双模式总电量与总卡数数学守恒）；统一修复多 Boss 场景下 `weekly_free_hunt_quota` 重复扣减缺陷；
   - **独立顺位持久化与可拖拽顺位工作台**：在 `InstancePlannerState` 新增 `priority_avatar_ids` 与 `ordered_enabled_targets()`（UI 与 `app.py` 后台节点共享，取消勾选、切页与重导快照均完整保留顺位）；在「按代理人顺位」模式下展示培养顺位摘要条与行内 `#1/#2` 徽章，切入「已勾选」或点击「调整顺位」进入内嵌 `DraggableList` 拖拽工作台（支持拖拽、置顶/上移/下移、配置目标与重置默认顺位）；
   - **阶段分组计划预览与 OneDragon 写入防护**：「刷本计划」按 `stage_key` 分段聚合，插入轻量跨列分组头展示本段电量、累计毕业天数及各顺位预扣丁尼沉底状态（`库存丁尼可直接满足` / `另需 X 万丁尼（已沉底）`），并保证跨角色同名副本不误合并；体力计划超过 30 条时温和提示分批推进或切换经验沉底；新增 `last_written_snapshot_at` 校验（快照未更新且旧托管项已有 `run_times > 0` 时弹出二次确认防误清零）与 `daily_reset_plan_times` 只读检测提醒。
+- [x] 3.4 新副本材料映射对齐与官方插件市场收录准备（`v0.3.1` / `versionCode: 4`）：
+  - 拉取最新主程序仓库至同级目录 `../ZenlessZoneZero-OneDragon`（含 PR #3113 3.4 副本）；
+  - 在 `material_dungeon_map.json` 补齐挽昼对应的 3.4 专业挑战室（`高维数据：劣梦残纱` → `复写体·僭越者`）与恶名狩猎（`劫日凶刃` → `新生之结·无名容盏`）映射并补充单测；
+  - 对照 `OneDragon-Anyone/plugin-market` 审核规则在 `plugin.json` 补齐 `filesystem` 风险标签并升版至 `0.3.1`。
 - [ ] 将仓库同步至 Windows 端 OneDragon `plugins/.dev/zzzod-plugin-cultivate-planner/`
 - [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、写入计划后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
 
-**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式 24 图）视觉验收全通过，实机双模式总电量精确守恒（24,220 电量）；`pytest -v tests`（43 passed）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
+**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式 24 图）视觉验收全通过，实机双模式总电量精确守恒（24,220 电量）；`pytest -v tests`（43 passed，含 3.4 挽昼副本映射校验）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
 **阻塞项**：待同步至 Windows 端 OneDragon 实机验收 GUI 集成与热重载

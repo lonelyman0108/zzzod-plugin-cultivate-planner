@@ -9,7 +9,7 @@
 ## 核心特性
 
 - **纯离线架构、无本地端口监听、不保存 Cookie**
-  - 插件本体不包含任何网络请求或账号登录逻辑（仅声明 `clipboard` 剪贴板读取权限）；
+  - 插件本体不包含任何网络请求或账号登录逻辑（仅声明 `clipboard` 剪贴板读取与 `filesystem` 本地快照导入/计划配置写入权限）；
   - 数据采集在本地浏览器官方养成指南页完成，导出快照仅包含练度、音擎目录与材料数量，不含任何 Cookie 或敏感凭据。
 - **左右双栏采集器与顺序接力交互（v0.4.0）**
   - 右下角宽版左右双栏浮窗（窄屏自动切换为上下结构）：左栏提供 2×2 账号摘要、两阶段实时进度追踪器与清晰顺序接力的双主按钮，右栏全高独立滚动展示「代理人练度一览」（属性、特性、影画、等级/突破上限、核心技、5 项基础普通技、专属音擎状态及采集进度标签）；
@@ -112,7 +112,7 @@ zzzod-plugin-cultivate-planner/
 │   ├── validate.yml                 # PR / Push 自动执行官方插件规范与 ZIP 校验
 │   └── release.yml                  # 推送 v* tag 自动打包 cultivate_planner.zip 并发布 Release
 ├── cultivate_planner/               # 插件本体（目录名 == APP_ID == plugin.json.id）
-│   ├── plugin.json                  # 插件元数据与权限声明（risk: ["clipboard"]）
+│   ├── plugin.json                  # 插件元数据与权限声明（risk: ["clipboard", "filesystem"]）
 │   ├── __init__.py
 │   ├── const.py                     # 插件身份与运行行为常量
 │   ├── factory.py                   # ApplicationFactory 注册入口

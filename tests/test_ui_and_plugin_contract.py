@@ -133,7 +133,7 @@ def test_plugin_manifest_and_store_constraints() -> None:
     assert PLUGIN_ROOT.name == const.APP_ID == manifest['id']
     assert const.APP_NAME == manifest['name']
     assert manifest['versionCode'] >= 1
-    assert set(manifest['risk']) == {'clipboard'}
+    assert set(manifest['risk']) == {'clipboard', 'filesystem'}
     assert not (const.DEFAULT_GROUP and const.INTERNAL_APP)
 
     for forbidden in ('requirements.txt', 'pyproject.toml', 'setup.py'):

@@ -2,15 +2,16 @@
   "id": "cultivate_planner",
   "name": "养成材料规划",
   "summary": "配合浏览器脚本猫从绝区零官方养成指南页采集当前代理人练度、专属音擎与真实背包库存 JSON，导入插件后离线调整多代理人目标等级、技能、核心技与音擎，自动核算净缺口与副本刷取次数并无损写入一条龙「体力计划」与「恶名狩猎」（纯离线，无端口监听、不保存任何账号 Cookie）。",
-  "version": "0.3.0",
-  "versionCode": 3,
+  "version": "0.3.1",
+  "versionCode": 4,
   "author": {
     "name": "lonelyman0108",
     "url": "https://github.com/lonelyman0108"
   },
   "homepage": "https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner",
   "risk": [
-    "clipboard"
+    "clipboard",
+    "filesystem"
   ],
   "compatibility": {
     "minAppVersion": "0.0.0",

@@ -38,8 +38,10 @@ def test_latest_3x_materials_resolve_correctly() -> None:
         ('特化流明芯片', '实战模拟室', '代理人技能', '琢光测试'),
         ('高维数据：拟造核心', '专业挑战室', '「征服者」', None),
         ('高维数据:深蚀回路', '专业挑战室', '空域戒戍者', None),  # 半角冒号容错
+        ('高维数据：劣梦残纱', '专业挑战室', '复写体·僭越者', None),
         ('赝造离核', '恶名狩猎', '库萨里库', None),
         ('刻命残蜕', '恶名狩猎', '基塔布鲁', None),
+        ('劫日凶刃', '恶名狩猎', '新生之结·无名容盏', None),
     ]
     for name, cat, mtype, mname in cases:
         route = reg.resolve(0, name)
