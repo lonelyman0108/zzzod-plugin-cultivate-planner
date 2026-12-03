@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -108,9 +109,76 @@ class InstancePlannerState:
     role_level: int = 0
     strip_mindscape_bonus: bool = True
     targets: list[CultivateTarget] = field(default_factory=list)
+    priority_avatar_ids: list[int] = field(default_factory=list)
     managed_charge_plan_ids: list[str] = field(default_factory=list)
     managed_notorious_hunt_ids: list[str] = field(default_factory=list)
     last_sync_at: str = ''
+    last_written_snapshot_at: str = ''
+
+    def ensure_priority_order(self, avatar_ids: Iterable[int] | None = None) -> list[int]:
+        """整理并补齐代理人培养顺位列表（去重、保留既有顺位，缺失角色追加至末尾）。"""
+        seen: set[int] = set()
+        normalized: list[int] = []
+        for raw_id in self.priority_avatar_ids:
+            try:
+                aid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if aid not in seen:
+                seen.add(aid)
+                normalized.append(aid)
+
+        candidates = (
+            avatar_ids
+            if avatar_ids is not None
+            else (t.avatar_id for t in self.targets)
+        )
+        for raw_id in candidates:
+            try:
+                aid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if aid not in seen:
+                seen.add(aid)
+                normalized.append(aid)
+
+        self.priority_avatar_ids = normalized
+        return self.priority_avatar_ids
+
+    def ordered_enabled_targets(self) -> list[CultivateTarget]:
+        """按 `priority_avatar_ids` 顺位返回已勾选的培养目标（未收录项按原序排在末尾）。"""
+        rank_map: dict[int, int] = {}
+        for raw_id in self.priority_avatar_ids:
+            try:
+                aid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if aid not in rank_map:
+                rank_map[aid] = len(rank_map)
+        fallback_rank = len(rank_map)
+        enabled = [(idx, t) for idx, t in enumerate(self.targets) if t.enabled]
+        enabled.sort(key=lambda pair: (rank_map.get(pair[1].avatar_id, fallback_rank), pair[0]))
+        return [t for _, t in enabled]
+
+    def reset_priority_order(self, avatar_ids: Iterable[int] | None = None) -> list[int]:
+        """重置代理人培养顺位为当前目标列表默认顺序（或显式给定顺序）。"""
+        candidates = (
+            avatar_ids
+            if avatar_ids is not None
+            else (t.avatar_id for t in self.targets)
+        )
+        seen: set[int] = set()
+        normalized: list[int] = []
+        for raw_id in candidates:
+            try:
+                aid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if aid not in seen:
+                seen.add(aid)
+                normalized.append(aid)
+        self.priority_avatar_ids = normalized
+        return self.priority_avatar_ids
 
     def to_game_role(self) -> GameRole | None:
         if not self.role_uid or not self.role_region:
@@ -178,6 +246,17 @@ class PlannerStateStore:
             for item in raw.get('targets') or []
             if isinstance(item, dict) and 'avatar_id' in item
         ]
+        raw_priority_ids: list[int] = []
+        seen_priority: set[int] = set()
+        for raw_id in raw.get('priority_avatar_ids') or []:
+            try:
+                aid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if aid not in seen_priority:
+                seen_priority.add(aid)
+                raw_priority_ids.append(aid)
+
         return InstancePlannerState(
             server=str(raw.get('server') or ServerRegion.CN.value),
             cookie=_dpapi_unprotect(str(raw.get('cookie_enc') or '')),
@@ -187,9 +266,11 @@ class PlannerStateStore:
             role_level=int(raw.get('role_level') or 0),
             strip_mindscape_bonus=bool(raw.get('strip_mindscape_bonus', True)),
             targets=targets,
+            priority_avatar_ids=raw_priority_ids,
             managed_charge_plan_ids=[str(x) for x in raw.get('managed_charge_plan_ids') or []],
             managed_notorious_hunt_ids=[str(x) for x in raw.get('managed_notorious_hunt_ids') or []],
             last_sync_at=str(raw.get('last_sync_at') or ''),
+            last_written_snapshot_at=str(raw.get('last_written_snapshot_at') or ''),
         )
 
     def save(self, instance_idx: int, state: InstancePlannerState) -> Path:
@@ -203,9 +284,11 @@ class PlannerStateStore:
             'role_level': state.role_level,
             'strip_mindscape_bonus': state.strip_mindscape_bonus,
             'targets': [t.to_dict() for t in state.targets],
+            'priority_avatar_ids': [int(aid) for aid in state.priority_avatar_ids],
             'managed_charge_plan_ids': list(state.managed_charge_plan_ids),
             'managed_notorious_hunt_ids': list(state.managed_notorious_hunt_ids),
             'last_sync_at': state.last_sync_at,
+            'last_written_snapshot_at': state.last_written_snapshot_at,
         }
         tmp = path.with_suffix('.tmp')
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')

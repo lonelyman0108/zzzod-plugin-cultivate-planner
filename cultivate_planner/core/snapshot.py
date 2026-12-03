@@ -331,6 +331,7 @@ def plan_from_snapshot(
             strip_mindscape_bonus=strip_mindscape_bonus,
             weapon_policy=opts.weapon_policy,
         )
+        resp.avatar_name = detail.name or target.avatar_name or f'代理人#{target.avatar_id}'
         # 注入共享背包库存（由 calculator 统一只扣一次）
         resp.user_owns_materials = dict(snapshot.inventory_by_id)
         calc_responses.append(resp)

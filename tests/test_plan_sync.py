@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,12 +18,16 @@ from zzz_od.game_data.compendium import CompendiumService
 
 from cultivate_planner.bridge.plan_sync import PlanSyncOptions, apply_plan_summary
 from cultivate_planner.bridge.state_store import InstancePlannerState, PlannerStateStore
+from cultivate_planner.config import CultivatePlannerConfig
 from cultivate_planner.core.calculator import CultivateCalculator
 from cultivate_planner.core.models import (
     AvatarCalcResponse,
+    CommonResourcePriority,
     CultivateTarget,
+    DeepPursuitScope,
     MaterialItem,
     PlannerOptions,
+    PlanScheduleMode,
     PlanWriteMode,
 )
 
@@ -137,3 +142,139 @@ def test_state_store_roundtrip(tmp_path: Path) -> None:
     assert len(loaded.targets) == 1 and loaded.targets[0].avatar_name == '星见雅'
     assert loaded.managed_charge_plan_ids == ['id-1', 'id-2']
     assert loaded.managed_notorious_hunt_ids == ['hunt-1']
+
+
+def test_state_store_priority_order_and_legacy_compat(tmp_path: Path) -> None:
+    """校验顺位持久化、取消勾选保留顺位、重置顺位与旧版状态文件向后兼容。"""
+    store = PlannerStateStore(tmp_path / 'plugin_data')
+    t1 = CultivateTarget(avatar_id=101, avatar_name='代理人A', enabled=True)
+    t2 = CultivateTarget(avatar_id=102, avatar_name='代理人B', enabled=True)
+    t3 = CultivateTarget(avatar_id=103, avatar_name='代理人C', enabled=True)
+    state = InstancePlannerState(
+        targets=[t1, t2, t3],
+        priority_avatar_ids=[103, 101],
+        last_written_snapshot_at='2026-12-03T09:30:00Z',
+    )
+    assert [t.avatar_id for t in state.ordered_enabled_targets()] == [103, 101, 102]
+
+    state.ensure_priority_order()
+    assert state.priority_avatar_ids == [103, 101, 102]
+
+    # 取消勾选 103 后再重新勾选，原顺位仍保持首位
+    t3.enabled = False
+    assert [t.avatar_id for t in state.ordered_enabled_targets()] == [101, 102]
+    assert state.priority_avatar_ids == [103, 101, 102]
+    t3.enabled = True
+    assert [t.avatar_id for t in state.ordered_enabled_targets()] == [103, 101, 102]
+
+    store.save(2, state)
+    reloaded = store.load(2)
+    assert reloaded.priority_avatar_ids == [103, 101, 102]
+    assert reloaded.last_written_snapshot_at == '2026-12-03T09:30:00Z'
+
+    reloaded.reset_priority_order()
+    assert reloaded.priority_avatar_ids == [101, 102, 103]
+
+    # 旧版 JSON 缺少新字段时平稳加载
+    legacy_file = tmp_path / 'plugin_data' / 'state_03.json'
+    legacy_file.write_text(
+        json.dumps({'server': 'cn', 'targets': [t1.to_dict(), t2.to_dict()]}, ensure_ascii=False),
+        encoding='utf-8',
+    )
+    legacy_loaded = store.load(3)
+    assert legacy_loaded.priority_avatar_ids == []
+    assert legacy_loaded.last_written_snapshot_at == ''
+    assert [t.avatar_id for t in legacy_loaded.ordered_enabled_targets()] == [101, 102]
+
+
+def test_sequential_multi_stage_same_dungeon_sync_and_managed_replace(tmp_path: Path, monkeypatch) -> None:
+    """顺位模式下同副本多阶段条目与同首领分段恶名狩猎可无损写入 OneDragon 并精准托管替换。"""
+    ctx = _make_fake_ctx()
+    monkeypatch.setattr(os_utils, 'get_path_under_work_dir', lambda *parts: str(tmp_path.joinpath(*parts)))
+
+    charge_cfg = ChargePlanConfig(instance_idx=97, group_id='one_dragon')
+    hunt_cfg = NotoriousHuntConfig(instance_idx=97, group_id='one_dragon')
+
+    calc = CultivateCalculator()
+    r_a = AvatarCalcResponse(
+        avatar_id=1091,
+        avatar_name='星见雅',
+        skill_consume=[
+            MaterialItem(item_id=100133, name='特化冰结芯片', count=5),
+            MaterialItem(item_id=110501, name='浊纹晶质', count=4),
+        ],
+        avatar_consume=[MaterialItem(item_id=10, name='丁尼', count=50_000)],
+    )
+    r_c = AvatarCalcResponse(
+        avatar_id=1021,
+        avatar_name='猫又',
+        skill_consume=[MaterialItem(item_id=110502, name='腥风之握', count=3)],
+        avatar_consume=[MaterialItem(item_id=10, name='丁尼', count=50_000)],
+    )
+    r_b = AvatarCalcResponse(
+        avatar_id=1191,
+        avatar_name='艾莲',
+        skill_consume=[
+            MaterialItem(item_id=100133, name='特化冰结芯片', count=7),
+            MaterialItem(item_id=110501, name='浊纹晶质', count=5),
+        ],
+    )
+    summary = calc.aggregate_and_plan(
+        [r_a, r_c, r_b],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            common_resource_priority=CommonResourcePriority.DENNY_GLOBAL_LAST,
+        ),
+    )
+    sync_res = apply_plan_summary(
+        summary,
+        charge_cfg,
+        hunt_cfg,
+        sync_opts=PlanSyncOptions(write_mode=PlanWriteMode.MANAGED_REPLACE),
+        ctx=ctx,
+    )
+    assert sync_res.skipped_invalid == []
+    assert len(set(sync_res.new_managed_charge_plan_ids)) == sync_res.charge_plan_written
+    assert len(set(sync_res.new_managed_notorious_hunt_ids)) == sync_res.notorious_hunt_written
+
+    reloaded_charge = ChargePlanConfig(instance_idx=97, group_id='one_dragon')
+    reloaded_hunt = NotoriousHuntConfig(instance_idx=97, group_id='one_dragon')
+    assert [(p.mission_name, p.card_num, p.plan_times) for p in reloaded_charge.plan_list] == [
+        ('冰结测试', '3', 1),
+        ('冰结测试', '4', 1),
+        ('赏金专项', '4', 1),
+    ]
+    assert [(p.mission_type_name, p.plan_times) for p in reloaded_hunt.plan_list] == [
+        ('魇缚者·叶释渊', 4),
+        ('初生死路屠夫', 3),
+        ('魇缚者·叶释渊', 5),
+    ]
+
+
+def test_config_new_properties_and_deep_pursuit_compat(tmp_path: Path, monkeypatch) -> None:
+    """校验 CultivatePlannerConfig 新增排程属性及旧 allow_deep_pursuit 字段双向兼容。"""
+    monkeypatch.setattr(os_utils, 'get_path_under_work_dir', lambda *parts: str(tmp_path.joinpath(*parts)))
+    cfg = CultivatePlannerConfig(instance_idx=96, group_id='one_dragon')
+    assert cfg.schedule_mode == PlanScheduleMode.AGGREGATE.value
+    assert cfg.common_resource_priority == CommonResourcePriority.DENNY_GLOBAL_LAST.value
+    assert cfg.deep_pursuit_scope == DeepPursuitScope.DISABLED.value
+
+    # 模拟旧版仅写入 allow_deep_pursuit: true（无 deep_pursuit_scope 键）
+    cfg.update('allow_deep_pursuit', True)
+    assert cfg.deep_pursuit_scope == DeepPursuitScope.ALL_AGENTS.value
+
+    # 设置新三态策略同步更新旧布尔字段并透传至 PlannerOptions
+    cfg.schedule_mode = PlanScheduleMode.SEQUENTIAL_AGENT.value
+    cfg.common_resource_priority = CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST.value
+    cfg.deep_pursuit_scope = DeepPursuitScope.FIRST_AGENT.value
+    assert cfg.allow_deep_pursuit is True
+
+    reloaded = CultivatePlannerConfig(instance_idx=96, group_id='one_dragon')
+    opts = reloaded.to_planner_options()
+    assert opts.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT
+    assert opts.common_resource_priority == CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST
+    assert opts.deep_pursuit_scope == DeepPursuitScope.FIRST_AGENT
+    assert opts.resolved_deep_pursuit_scope() == DeepPursuitScope.FIRST_AGENT
+
+    reloaded.deep_pursuit_scope = DeepPursuitScope.DISABLED.value
+    assert reloaded.allow_deep_pursuit is False

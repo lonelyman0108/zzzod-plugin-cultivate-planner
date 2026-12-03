@@ -6,8 +6,11 @@ from one_dragon.base.operation.application.application_config import Application
 
 from . import const
 from .core.models import (
+    CommonResourcePriority,
+    DeepPursuitScope,
     DropRateMode,
     PlannerOptions,
+    PlanScheduleMode,
     PlanWriteMode,
     SynthesisMode,
     WeaponPlanPolicy,
@@ -55,7 +58,60 @@ class CultivatePlannerConfig(ApplicationConfig):
 
     @allow_deep_pursuit.setter
     def allow_deep_pursuit(self, value: bool) -> None:
-        self.update('allow_deep_pursuit', bool(value))
+        enabled = bool(value)
+        self.update('allow_deep_pursuit', enabled)
+        self.update(
+            'deep_pursuit_scope',
+            DeepPursuitScope.ALL_AGENTS.value if enabled else DeepPursuitScope.DISABLED.value,
+        )
+
+    @property
+    def deep_pursuit_scope(self) -> str:
+        raw = self.get('deep_pursuit_scope', None)
+        if raw is not None:
+            val = str(raw)
+            if val in (m.value for m in DeepPursuitScope):
+                return val
+        return (
+            DeepPursuitScope.ALL_AGENTS.value
+            if self.allow_deep_pursuit
+            else DeepPursuitScope.DISABLED.value
+        )
+
+    @deep_pursuit_scope.setter
+    def deep_pursuit_scope(self, value: str) -> None:
+        valid = {m.value for m in DeepPursuitScope}
+        resolved = value if value in valid else DeepPursuitScope.DISABLED.value
+        self.update('deep_pursuit_scope', resolved)
+        self.update('allow_deep_pursuit', resolved != DeepPursuitScope.DISABLED.value)
+
+    @property
+    def schedule_mode(self) -> str:
+        raw = str(self.get('schedule_mode', PlanScheduleMode.AGGREGATE.value))
+        return raw if raw in (m.value for m in PlanScheduleMode) else PlanScheduleMode.AGGREGATE.value
+
+    @schedule_mode.setter
+    def schedule_mode(self, value: str) -> None:
+        valid = {m.value for m in PlanScheduleMode}
+        resolved = value if value in valid else PlanScheduleMode.AGGREGATE.value
+        self.update('schedule_mode', resolved)
+
+    @property
+    def common_resource_priority(self) -> str:
+        raw = str(
+            self.get('common_resource_priority', CommonResourcePriority.DENNY_GLOBAL_LAST.value)
+        )
+        return (
+            raw
+            if raw in (m.value for m in CommonResourcePriority)
+            else CommonResourcePriority.DENNY_GLOBAL_LAST.value
+        )
+
+    @common_resource_priority.setter
+    def common_resource_priority(self, value: str) -> None:
+        valid = {m.value for m in CommonResourcePriority}
+        resolved = value if value in valid else CommonResourcePriority.DENNY_GLOBAL_LAST.value
+        self.update('common_resource_priority', resolved)
 
     @property
     def weekly_free_hunt_quota(self) -> int:
@@ -138,6 +194,15 @@ class CultivatePlannerConfig(ApplicationConfig):
         self.update('weapon_policy', str(value))
 
     def to_planner_options(self) -> PlannerOptions:
+        resolved_scope = (
+            DeepPursuitScope(self.deep_pursuit_scope)
+            if self.deep_pursuit_scope in (m.value for m in DeepPursuitScope)
+            else (
+                DeepPursuitScope.ALL_AGENTS
+                if self.allow_deep_pursuit
+                else DeepPursuitScope.DISABLED
+            )
+        )
         return PlannerOptions(
             synthesis_mode=(
                 SynthesisMode(self.synthesis_mode)
@@ -149,7 +214,7 @@ class CultivatePlannerConfig(ApplicationConfig):
                 if self.drop_rate_mode in (m.value for m in DropRateMode)
                 else DropRateMode.EXPECTED
             ),
-            allow_deep_pursuit=self.allow_deep_pursuit,
+            allow_deep_pursuit=resolved_scope != DeepPursuitScope.DISABLED,
             weekly_free_hunt_quota=self.weekly_free_hunt_quota,
             include_denny=self.include_denny,
             include_agent_exp=self.include_agent_exp,
@@ -160,4 +225,15 @@ class CultivatePlannerConfig(ApplicationConfig):
                 if self.weapon_policy in (m.value for m in WeaponPlanPolicy)
                 else WeaponPlanPolicy.SIGNATURE_ONLY
             ),
+            schedule_mode=(
+                PlanScheduleMode(self.schedule_mode)
+                if self.schedule_mode in (m.value for m in PlanScheduleMode)
+                else PlanScheduleMode.AGGREGATE
+            ),
+            common_resource_priority=(
+                CommonResourcePriority(self.common_resource_priority)
+                if self.common_resource_priority in (m.value for m in CommonResourcePriority)
+                else CommonResourcePriority.DENNY_GLOBAL_LAST
+            ),
+            deep_pursuit_scope=resolved_scope,
         )

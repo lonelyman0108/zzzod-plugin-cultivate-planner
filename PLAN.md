@@ -19,7 +19,7 @@
 | Phase 3 | OneDragon 计划桥接层（`bridge/`） | ✅ 已完成 | 同进程读写 `ChargePlanConfig` / `NotoriousHuntConfig`、`plan_id` 托管替换、本地快照持久化 |
 | Phase 4 | 浏览器脚本猫采集器 + PySide6 离线规划界面 | ✅ 已完成 | `userscript/zzz-onedragon-cultivate-exporter.user.js` + `SnapshotImportDialog` + `CultivatePlannerInterface` + `preview_ui.py` |
 | Phase 5 | 插件装配与商店契约校验 | ✅ 已完成 | `plugin.json` (`risk: ["clipboard"]`) / `const.py` / `factory.py` / `app.py` / `app_setting.py` + 24 项单测 & `ruff` & `node --check` 全绿 |
-| Phase 6 | 真实浏览器采集实测、体验优化与 Windows 端验收 | 进行中（v0.4.0 方案 C 双栏脚本与插件端实机缺陷修复已验收，待 Win 终验） | 真号采集全通 + 脚本 v0.4.0 方案 C 左右双栏与采集/复制双主按钮接力、本地时区导出 + 插件双主题样式系统、本地时区显示、滚屏防跳顶、筛选/快捷勾选、结构化缺口表格、设置页对齐与大额数值防截断；待同步 Windows 验收 |
+| Phase 6 | 真实浏览器采集实测、体验优化与 Windows 端验收 | 进行中（v0.4.0 方案 C 双栏脚本、顺位排程与通用资源沉底策略已验收，待 Win 终验） | 真号采集全通 + 脚本 v0.4.0 方案 C 左右双栏与采集/复制双主按钮接力、本地时区导出 + 插件双主题样式系统、本地时区显示、滚屏防跳顶、筛选/快捷勾选、结构化缺口表格、设置页对齐与大额数值防截断 + 双排程策略（合并总算 / 按代理人顺位）、可拖拽顺位工作台、通用资源沉底策略、深度追猎三态、周本共享配额修复与同步防呆；待同步 Windows 验收 |
 
 ---
 
@@ -98,8 +98,12 @@
     - 刷本计划页新增 `ShortfallBadgeItem` 结构化缺口数据，按副本关卡聚合渲染拆卡排期与绿/蓝/紫/高维/周本彩色品阶徽章并放宽「预计电量」列至 116px（防 5–6 位数截断），材料缺口页放宽数值与「净缺口」列至 124/148px（防千万级丁尼截断），同时保证写入 OneDragon 的原始拆卡条目完整无损；
     - 核算与写入设置页统一两张卡片 5 列网格（固定 112px 标签列）并用细水平分隔线将复选框清晰分组对齐；
   - **全局文案专业化审计与自动化测试补强**：全面清理 `0ms` / `一键` / 口语黑话 / UI 图标 Emoji 与旧版按钮名残留，补强滚屏防跳顶、筛选与快捷勾选、结构化缺口聚合写入、本地时区格式化、大额列宽防截断、全局文案卫生等回归测试并同步更新 `README.md`。
+- [x] 双排程策略、通用资源沉底、深度追猎三态与同步防护升级（`models.py` / `calculator.py` / `snapshot.py` / `config.py` / `state_store.py` / `app.py` / `styles.py` / `planner_interface.py` / `preview_ui.py`）：
+  - **核心串行排程引擎与周本配额修复**：新增 `PlanScheduleMode`（`AGGREGATE` / `SEQUENTIAL_AGENT`）、`CommonResourcePriority`（默认 `DENNY_GLOBAL_LAST`，支持 `DENNY_AND_EXP_GLOBAL_LAST` / `FOLLOW_AGENT`）与 `DeepPursuitScope`（`DISABLED` / `FIRST_AGENT` / `ALL_AGENTS`，向后兼容旧 `allow_deep_pursuit`）；实现跨代理人串行库存池、`CONSERVATIVE_UP` 按需最小合成（保留 `mod 3` 余数给后序代理人）与全类别刷本余料结转（不污染真实背包显示，保证双模式总电量与总卡数数学守恒）；统一修复多 Boss 场景下 `weekly_free_hunt_quota` 重复扣减缺陷；
+  - **独立顺位持久化与可拖拽顺位工作台**：在 `InstancePlannerState` 新增 `priority_avatar_ids` 与 `ordered_enabled_targets()`（UI 与 `app.py` 后台节点共享，取消勾选、切页与重导快照均完整保留顺位）；在「按代理人顺位」模式下展示培养顺位摘要条与行内 `#1/#2` 徽章，切入「已勾选」或点击「调整顺位」进入内嵌 `DraggableList` 拖拽工作台（支持拖拽、置顶/上移/下移、配置目标与重置默认顺位）；
+  - **阶段分组计划预览与 OneDragon 写入防护**：「刷本计划」按 `stage_key` 分段聚合，插入轻量跨列分组头展示本段电量、累计毕业天数及各顺位预扣丁尼沉底状态（`库存丁尼可直接满足` / `另需 X 万丁尼（已沉底）`），并保证跨角色同名副本不误合并；体力计划超过 30 条时温和提示分批推进或切换经验沉底；新增 `last_written_snapshot_at` 校验（快照未更新且旧托管项已有 `run_times > 0` 时弹出二次确认防误清零）与 `daily_reset_plan_times` 只读检测提醒。
 - [ ] 将仓库同步至 Windows 端 OneDragon `plugins/.dev/zzzod-plugin-cultivate-planner/`
 - [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、写入计划后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
 
-**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题全选 33 人压力场景 6 图）独立视觉验收全通过；`pytest -v tests`、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
+**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式 24 图）视觉验收全通过，实机双模式总电量精确守恒（24,220 电量）；`pytest -v tests`（43 passed）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
 **阻塞项**：待同步至 Windows 端 OneDragon 实机验收 GUI 集成与热重载

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QFrame,
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import FluentIcon, IconWidget, isDarkTheme
+from qfluentwidgets import FluentIcon, IconWidget, PushButton, ToolButton, isDarkTheme
 
 from ..core.models import ShortfallBadgeItem
 
@@ -834,7 +834,7 @@ class MaterialNameCell(QWidget):
 
 
 class AgentNameCell(QWidget):
-    """Tab 1 培养目标「代理人」单元格：S/A 徽章 + 名称 + 影画/未拥有 + 已达标徽章（支持原地切换置灰态）。"""
+    """Tab 1 培养目标「代理人」单元格：可选顺位徽章 + S/A 徽章 + 名称 + 影画/未拥有 + 已达标徽章（支持原地刷新）。"""
 
     def __init__(
         self,
@@ -844,6 +844,7 @@ class AgentNameCell(QWidget):
         fulfilled: bool,
         muted: bool,
         tooltip: str = '',
+        rank_order: int | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -851,6 +852,7 @@ class AgentNameCell(QWidget):
         self._rarity = rarity
         self._fulfilled = fulfilled
         self._muted = muted
+        self._rank_order: int | None = rank_order
         if tooltip:
             self.setToolTip(tooltip)
 
@@ -858,6 +860,15 @@ class AgentNameCell(QWidget):
         lay.setContentsMargins(6, 2, 6, 2)
         lay.setSpacing(6)
         lay.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        self._rank_badge = BadgeLabel(
+            f'#{rank_order}' if rank_order and rank_order > 0 else '',
+            tone='blue',
+            compact=True,
+            parent=self,
+        )
+        self._rank_badge.setVisible(bool(rank_order and rank_order > 0 and not muted))
+        lay.addWidget(self._rank_badge)
 
         self._rarity_badge = BadgeLabel(rarity or '?', tone='gold' if rarity == 'S' else 'purple', compact=True, parent=self)
         lay.addWidget(self._rarity_badge)
@@ -880,8 +891,21 @@ class AgentNameCell(QWidget):
         self._muted = muted
         self.refresh_theme()
 
+    def set_rank(self, rank_order: int | None) -> None:
+        self._rank_order = rank_order
+        if rank_order and rank_order > 0:
+            self._rank_badge.setText(f'#{rank_order}')
+        else:
+            self._rank_badge.setText('')
+        self.refresh_theme()
+
     def refresh_theme(self) -> None:
         pal = get_palette()
+        show_rank = bool(self._rank_order and self._rank_order > 0 and not self._muted)
+        self._rank_badge.setVisible(show_rank)
+        if show_rank:
+            self._rank_badge.set_tone('muted' if self._fulfilled else 'blue')
+            self._rank_badge.refresh_theme()
         r_tone = 'gold' if self._rarity == 'S' else 'purple'
         self._rarity_badge.set_tone(r_tone)
         self._rarity_badge.refresh_theme()
@@ -1006,4 +1030,372 @@ class WeaponStatusCell(QWidget):
                 color = pal.text_primary
             self._lbl.setStyleSheet(
                 f'color: {color}; font-size: 12px; background: transparent; border: none;'
+            )
+
+
+class PrioritySummaryStrip(QFrame):
+    """Tab 1 顺位排程模式下的紧凑单行「培养顺位摘要条」（兼容浅色 / 深色双主题）。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName('plannerPriorityStrip')
+        self.setFixedHeight(40)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._stripe = QFrame(self)
+        self._stripe.setObjectName('plannerPriorityStripe')
+        self._stripe.setFixedWidth(4)
+        outer.addWidget(self._stripe)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(12, 4, 10, 4)
+        body.setSpacing(8)
+
+        self.title_label = QLabel('培养顺位（0）', self)
+        self.title_label.setObjectName('plannerPriorityTitle')
+        body.addWidget(self.title_label)
+
+        self._chips_host = QWidget(self)
+        self._chips_host.setStyleSheet('background: transparent; border: none;')
+        self._chips_layout = QHBoxLayout(self._chips_host)
+        self._chips_layout.setContentsMargins(0, 0, 0, 0)
+        self._chips_layout.setSpacing(5)
+        body.addWidget(self._chips_host, stretch=1)
+
+        self.adjust_btn = PushButton('调整顺位', self)
+        self.adjust_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.adjust_btn.setFixedHeight(28)
+        body.addWidget(self.adjust_btn)
+
+        outer.addLayout(body, stretch=1)
+        self._chip_badges: list[BadgeLabel] = []
+        self._arrow_labels: list[QLabel] = []
+        self._empty_label: QLabel | None = None
+        self.setVisible(False)
+        self.refresh_theme()
+
+    def _clear_chips(self) -> None:
+        self._chip_badges.clear()
+        self._arrow_labels.clear()
+        self._empty_label = None
+        while self._chips_layout.count():
+            item = self._chips_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def set_sequence(
+        self,
+        items: list[tuple[int, str, bool]],
+        *,
+        in_workbench: bool = False,
+        max_visible: int = 5,
+    ) -> None:
+        """更新当前已勾选代理人的顺位摘要（项为 `(rank_num, name, fulfilled)`）。"""
+        self._clear_chips()
+        total = len(items)
+        self.title_label.setText(f'培养顺位（{total}）')
+        self.adjust_btn.setText('调整顺位')
+        self.adjust_btn.setVisible(not in_workbench)
+
+        if total == 0:
+            lbl = QLabel('当前未勾选代理人，请在下表勾选培养目标后调整顺位。', self._chips_host)
+            self._empty_label = lbl
+            self._chips_layout.addWidget(lbl)
+            self._chips_layout.addStretch(1)
+            self.refresh_theme()
+            return
+
+        shown = items[:max_visible]
+        for idx, (rank_num, name, fulfilled) in enumerate(shown):
+            if idx > 0:
+                arrow = QLabel('→', self._chips_host)
+                self._arrow_labels.append(arrow)
+                self._chips_layout.addWidget(arrow)
+            tone = 'muted' if fulfilled else ('blue' if rank_num == 1 else 'cyan')
+            badge = BadgeLabel(f'#{rank_num} {name}', tone=tone, compact=True, parent=self._chips_host)
+            self._chip_badges.append(badge)
+            self._chips_layout.addWidget(badge)
+
+        remaining = total - len(shown)
+        if remaining > 0:
+            more = BadgeLabel(f'+{remaining} 位', tone='muted', compact=True, parent=self._chips_host)
+            self._chip_badges.append(more)
+            self._chips_layout.addWidget(more)
+
+        self._chips_layout.addStretch(1)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        pal = get_palette()
+        blue = pal.tones['blue']
+        self.setStyleSheet(
+            f'QFrame#plannerPriorityStrip {{'
+            f' background-color: {pal.subtle_bg};'
+            f' border: 1px solid {pal.subtle_border};'
+            f' border-radius: 8px;'
+            f'}}'
+        )
+        self._stripe.setStyleSheet(
+            f'QFrame#plannerPriorityStripe {{'
+            f' background-color: {blue.accent};'
+            f' border: none;'
+            f' border-top-left-radius: 7px;'
+            f' border-bottom-left-radius: 7px;'
+            f'}}'
+        )
+        self.title_label.setStyleSheet(
+            f'QLabel#plannerPriorityTitle {{'
+            f' color: {pal.text_primary};'
+            f' font-size: 12.5px;'
+            f' font-weight: 700;'
+            f' background: transparent; border: none;'
+            f'}}'
+        )
+        for badge in self._chip_badges:
+            badge.refresh_theme()
+        for arrow in self._arrow_labels:
+            arrow.setStyleSheet(
+                f'color: {pal.text_muted}; font-size: 11.5px; background: transparent; border: none;'
+            )
+        if self._empty_label is not None:
+            self._empty_label.setStyleSheet(
+                f'color: {pal.text_muted}; font-size: 12px; background: transparent; border: none;'
+            )
+
+
+class PriorityAgentCard(QFrame):
+    """Tab 1 顺位工作台的单行可拖拽代理人卡片（支持置顶 / 上移 / 下移 / 配置目标）。"""
+
+    move_top_requested = Signal(int)
+    move_up_requested = Signal(int)
+    move_down_requested = Signal(int)
+    edit_requested = Signal(int)
+
+    def __init__(
+        self,
+        avatar_id: int,
+        rank: int,
+        total_count: int,
+        rarity: str,
+        name: str,
+        sub_tag: str,
+        progress_text: str,
+        fulfilled: bool,
+        tooltip: str = '',
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName('plannerPriorityCard')
+        self.avatar_id = avatar_id
+        self._rank = rank
+        self._total_count = total_count
+        self._rarity = rarity
+        self._fulfilled = fulfilled
+        self.setFixedHeight(50)
+        if tooltip:
+            self.setToolTip(tooltip)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 6, 10, 6)
+        lay.setSpacing(8)
+        lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self._grip_lbl = QLabel('≡', self)
+        self._grip_lbl.setToolTip('拖动卡片可调整培养顺位')
+        self._grip_lbl.setFixedWidth(14)
+        self._grip_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self._grip_lbl)
+
+        self.rank_badge = BadgeLabel(f'#{rank}', tone='muted' if fulfilled else 'blue', compact=True, parent=self)
+        self.rank_badge.setMinimumWidth(34)
+        lay.addWidget(self.rank_badge)
+
+        self._rarity_badge = BadgeLabel(
+            rarity or '?',
+            tone='gold' if rarity == 'S' else 'purple',
+            compact=True,
+            parent=self,
+        )
+        lay.addWidget(self._rarity_badge)
+
+        self._name_lbl = QLabel(name, self)
+        lay.addWidget(self._name_lbl)
+
+        self._sub_lbl = QLabel(sub_tag, self) if sub_tag else None
+        if self._sub_lbl is not None:
+            lay.addWidget(self._sub_lbl)
+
+        self._ok_badge = BadgeLabel('已达标', tone='green', compact=True, parent=self) if fulfilled else None
+        if self._ok_badge is not None:
+            lay.addWidget(self._ok_badge)
+
+        self._progress_lbl = QLabel(progress_text, self)
+        self._progress_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        lay.addWidget(self._progress_lbl, stretch=1)
+
+        self.top_btn = ToolButton(FluentIcon.PIN, self)
+        self.top_btn.setFixedSize(28, 28)
+        self.top_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.top_btn.setToolTip('置顶')
+        self.top_btn.clicked.connect(lambda _c=False: self.move_top_requested.emit(self.avatar_id))
+        lay.addWidget(self.top_btn)
+
+        self.up_btn = ToolButton(FluentIcon.UP, self)
+        self.up_btn.setFixedSize(28, 28)
+        self.up_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.up_btn.setToolTip('上移一位')
+        self.up_btn.clicked.connect(lambda _c=False: self.move_up_requested.emit(self.avatar_id))
+        lay.addWidget(self.up_btn)
+
+        self.down_btn = ToolButton(FluentIcon.DOWN, self)
+        self.down_btn.setFixedSize(28, 28)
+        self.down_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.down_btn.setToolTip('下移一位')
+        self.down_btn.clicked.connect(lambda _c=False: self.move_down_requested.emit(self.avatar_id))
+        lay.addWidget(self.down_btn)
+
+        self.edit_btn = PushButton('配置目标', self)
+        self.edit_btn.setFixedWidth(80)
+        self.edit_btn.setFixedHeight(28)
+        self.edit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.edit_btn.clicked.connect(lambda _c=False: self.edit_requested.emit(self.avatar_id))
+        lay.addWidget(self.edit_btn)
+
+        self.update_position(rank, total_count)
+        self.refresh_theme()
+
+    def update_position(self, rank: int, total_count: int) -> None:
+        self._rank = rank
+        self._total_count = total_count
+        self.rank_badge.setText(f'#{rank}')
+        self.rank_badge.set_tone('muted' if self._fulfilled else ('blue' if rank == 1 else 'cyan'))
+        self.top_btn.setEnabled(rank > 1)
+        self.up_btn.setEnabled(rank > 1)
+        self.down_btn.setEnabled(rank < total_count)
+
+    def refresh_theme(self) -> None:
+        pal = get_palette()
+        bg = pal.subtle_bg if self._fulfilled else pal.kpi_bg
+        border = pal.subtle_border if self._fulfilled else pal.kpi_border
+        self.setStyleSheet(
+            f'QFrame#plannerPriorityCard {{'
+            f' background-color: {bg};'
+            f' border: 1px solid {border};'
+            f' border-radius: 8px;'
+            f'}}'
+        )
+        self._grip_lbl.setStyleSheet(
+            f'color: {pal.text_muted}; font-size: 14px; font-weight: 600; background: transparent; border: none;'
+        )
+        self.rank_badge.refresh_theme()
+        self._rarity_badge.set_tone('gold' if self._rarity == 'S' else 'purple')
+        self._rarity_badge.refresh_theme()
+        name_color = pal.text_secondary if self._fulfilled else pal.text_primary
+        self._name_lbl.setStyleSheet(
+            f'color: {name_color}; font-size: 13px; font-weight: 700; background: transparent; border: none;'
+        )
+        if self._sub_lbl is not None:
+            self._sub_lbl.setStyleSheet(
+                f'color: {pal.text_muted}; font-size: 11.5px; background: transparent; border: none;'
+            )
+        if self._ok_badge is not None:
+            self._ok_badge.refresh_theme()
+        self._progress_lbl.setStyleSheet(
+            f'color: {pal.text_secondary}; font-size: 12px; background: transparent; border: none;'
+        )
+
+
+class PlanStageHeaderWidget(QFrame):
+    """Tab 2 刷本计划的跨列分组头行（标识代理人顺位阶段或全局沉底阶段）。"""
+
+    def __init__(
+        self,
+        lead_badge: str,
+        lead_tone: str,
+        title: str,
+        subtitle: str = '',
+        status_text: str = '',
+        status_tone: str = 'muted',
+        metrics_text: str = '',
+        accent_tone: str = 'blue',
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName('plannerStageHeader')
+        self._accent_tone = accent_tone
+        self._lead_tone = lead_tone
+        self._status_tone = status_tone
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._stripe = QFrame(self)
+        self._stripe.setObjectName('plannerStageStripe')
+        self._stripe.setFixedWidth(4)
+        outer.addWidget(self._stripe)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(10, 4, 16, 4)
+        body.setSpacing(8)
+        body.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self.lead_badge = BadgeLabel(lead_badge, tone=lead_tone, compact=True, parent=self)
+        body.addWidget(self.lead_badge)
+
+        self.title_label = QLabel(title, self)
+        body.addWidget(self.title_label)
+
+        self.subtitle_label = QLabel(subtitle, self) if subtitle else None
+        if self.subtitle_label is not None:
+            body.addWidget(self.subtitle_label)
+
+        body.addStretch(1)
+
+        self.status_badge = (
+            BadgeLabel(status_text, tone=status_tone, compact=True, parent=self)
+            if status_text
+            else None
+        )
+        if self.status_badge is not None:
+            body.addWidget(self.status_badge)
+
+        self.metrics_label = QLabel(metrics_text, self) if metrics_text else None
+        if self.metrics_label is not None:
+            body.addWidget(self.metrics_label)
+
+        outer.addLayout(body, stretch=1)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        pal = get_palette()
+        accent_spec = pal.tones.get(self._accent_tone, pal.tones['blue'])
+        self.setStyleSheet(
+            f'QFrame#plannerStageHeader {{'
+            f' background-color: {pal.subtle_bg};'
+            f' border-top: 1px solid {pal.subtle_border};'
+            f' border-bottom: 1px solid {pal.subtle_border};'
+            f' border-left: none; border-right: none;'
+            f'}}'
+        )
+        self._stripe.setStyleSheet(
+            f'QFrame#plannerStageStripe {{ background-color: {accent_spec.accent}; border: none; }}'
+        )
+        self.lead_badge.refresh_theme()
+        self.title_label.setStyleSheet(
+            f'color: {pal.text_primary}; font-size: 13px; font-weight: 700; background: transparent; border: none;'
+        )
+        if self.subtitle_label is not None:
+            self.subtitle_label.setStyleSheet(
+                f'color: {pal.text_muted}; font-size: 11.5px; background: transparent; border: none;'
+            )
+        if self.status_badge is not None:
+            self.status_badge.refresh_theme()
+        if self.metrics_label is not None:
+            self.metrics_label.setStyleSheet(
+                f'color: {pal.text_secondary}; font-size: 12px; font-weight: 600; background: transparent; border: none;'
             )

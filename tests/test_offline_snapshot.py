@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 
 from cultivate_planner.core.models import (
+    CommonResourcePriority,
     CultivateTarget,
     PlannerOptions,
+    PlanScheduleMode,
     SkillType,
     WeaponPlanPolicy,
 )
@@ -382,3 +384,73 @@ def test_mindscape_skill_adjustment() -> None:
     assert adjust_mindscape_skill_level(16, SkillType.SPECIAL.value, rank=6) == 12
     assert adjust_mindscape_skill_level(5, SkillType.DODGE.value, rank=5) == 1
     assert adjust_mindscape_skill_level(11, SkillType.BASIC.value, rank=5, strip_mindscape_bonus=False) == 11
+
+
+def test_plan_from_snapshot_sequential_populates_avatar_names_and_stages() -> None:
+    """快照离线入口在顺位模式下自动填充代理人姓名、阶段摘要，并与合并总算总电量守恒。"""
+    snap = CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'exported_at': '2026-12-03T10:00:00Z',
+            'avatars': [
+                {
+                    'avatar_id': 1091,
+                    'name': '星见雅',
+                    'rarity': 'S',
+                    'element_type': 202,
+                    'profession': 3,
+                    'unlocked': True,
+                    'level': 50,
+                    'promotes': 5,
+                    'rank': 0,
+                    'skills': {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 6},
+                },
+                {
+                    'avatar_id': 1021,
+                    'name': '猫又',
+                    'rarity': 'S',
+                    'element_type': 200,
+                    'profession': 1,
+                    'unlocked': True,
+                    'level': 50,
+                    'promotes': 5,
+                    'rank': 0,
+                    'skills': {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 6},
+                },
+            ],
+            'inventory': {'10': 650_000, '300003': 500},
+            'inventory_by_name': {'丁尼': 650_000, '资深调查员记录': 500},
+            'avatar_materials': {
+                '1091': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '浊纹晶质'},
+                '1021': {'expert_name': '高维数据：凶刑讣告', 'weekly_name': '腥风之握'},
+            },
+        }
+    )
+    t_cat = CultivateTarget(avatar_id=1021, avatar_name='猫又', target_level=60, include_weapon=False)
+    t_miyabi = CultivateTarget(avatar_id=1091, avatar_name='星见雅', target_level=60, include_weapon=False)
+
+    # 传入顺序为 [猫又, 星见雅]，验证阶段顺位与名称透传
+    agg = plan_from_snapshot(
+        snap,
+        [t_cat, t_miyabi],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.AGGREGATE),
+    )
+    seq = plan_from_snapshot(
+        snap,
+        [t_cat, t_miyabi],
+        options=PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            common_resource_priority=CommonResourcePriority.DENNY_GLOBAL_LAST,
+        ),
+    )
+
+    assert seq.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT
+    assert [s.avatar_name for s in seq.agent_stages] == ['猫又', '星见雅']
+    assert [s.stage_key for s in seq.agent_stages] == ['agent:1021', 'agent:1091']
+    # 每人升 60 突破 400k + 核心 E->F 200k = 600k 丁尼；库存 650k 覆盖猫又后剩 50k，星见雅沉底缺 550k
+    assert [s.deferred_denny_lack for s in seq.agent_stages] == [0, 550_000]
+    assert seq.total_stamina == agg.total_stamina
+    assert [e.mission_type_name for e in seq.notorious_hunt_entries] == [
+        '初生死路屠夫',
+        '魇缚者·叶释渊',
+    ]

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +44,7 @@ from qfluentwidgets import (
     FluentIcon,
     InfoBar,
     InfoBarPosition,
+    MessageBox,
     PillPushButton,
     PrimaryPushButton,
     PushButton,
@@ -56,6 +58,12 @@ from qfluentwidgets import (
     qconfig,
 )
 
+try:
+    from one_dragon_qt.widgets.draggable_list import DraggableList, DraggableListItem
+except ImportError:  # pragma: no cover
+    DraggableList = None  # type: ignore[assignment,misc]
+    DraggableListItem = None  # type: ignore[assignment,misc]
+
 from .. import const
 from ..bridge.plan_sync import PlanSyncOptions, apply_plan_summary
 from ..bridge.state_store import InstancePlannerState, PlannerStateStore
@@ -64,12 +72,16 @@ from ..core.material_map import MaterialDungeonRegistry
 from ..core.models import (
     CORE_SKILL_LABELS,
     NORMAL_SKILL_TYPES,
+    AgentPlanStage,
+    CommonResourcePriority,
     CultivateTarget,
+    DeepPursuitScope,
     DropRateMode,
     DungeonFarmEntry,
     MaterialShortfall,
     PlanCalculationSummary,
     PlannerOptions,
+    PlanScheduleMode,
     PlanWriteMode,
     ShortfallBadgeItem,
     SkillType,
@@ -96,6 +108,9 @@ from .styles import (
     LevelProgressCell,
     MaterialNameCell,
     NoticeBanner,
+    PlanStageHeaderWidget,
+    PriorityAgentCard,
+    PrioritySummaryStrip,
     ShortfallCellWidget,
     SplitScheduleCell,
     WeaponStatusCell,
@@ -148,6 +163,48 @@ WEAPON_POLICY_OPTIONS: tuple[tuple[str, str], ...] = (
     ('始终采用当前装备音擎', WeaponPlanPolicy.EQUIPPED_ONLY.value),
 )
 
+SCHEDULE_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ('合并总算（按副本优先级）', PlanScheduleMode.AGGREGATE.value),
+    ('按代理人顺位（逐位完成）', PlanScheduleMode.SEQUENTIAL_AGENT.value),
+)
+
+SCHEDULE_MODE_LABELS: dict[str, str] = {
+    PlanScheduleMode.AGGREGATE.value: '合并总算',
+    PlanScheduleMode.SEQUENTIAL_AGENT.value: '按代理人顺位',
+}
+
+COMMON_PRIORITY_OPTIONS: tuple[tuple[str, str], ...] = (
+    ('仅丁尼全局沉底（推荐）', CommonResourcePriority.DENNY_GLOBAL_LAST.value),
+    ('丁尼与经验全局沉底', CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST.value),
+    ('跟随代理人（角色内沉底）', CommonResourcePriority.FOLLOW_AGENT.value),
+)
+
+COMMON_PRIORITY_LABELS: dict[str, str] = {
+    CommonResourcePriority.DENNY_GLOBAL_LAST.value: '仅丁尼全局沉底',
+    CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST.value: '丁尼与经验全局沉底',
+    CommonResourcePriority.FOLLOW_AGENT.value: '跟随代理人',
+}
+
+DEEP_PURSUIT_OPTIONS_SEQUENTIAL: tuple[tuple[str, str], ...] = (
+    ('关闭（仅使用每周免费额度）', DeepPursuitScope.DISABLED.value),
+    ('仅首位待培养代理人', DeepPursuitScope.FIRST_AGENT.value),
+    ('全部已勾选代理人', DeepPursuitScope.ALL_AGENTS.value),
+)
+
+DEEP_PURSUIT_OPTIONS_AGGREGATE: tuple[tuple[str, str], ...] = (
+    ('关闭（仅使用每周免费额度）', DeepPursuitScope.DISABLED.value),
+    ('全部已勾选代理人', DeepPursuitScope.ALL_AGENTS.value),
+)
+
+DEEP_PURSUIT_LABELS: dict[str, str] = {
+    DeepPursuitScope.DISABLED.value: '恶名狩猎仅使用每周免费额度',
+    DeepPursuitScope.FIRST_AGENT.value: '深度追猎：仅首位待培养代理人',
+    DeepPursuitScope.ALL_AGENTS.value: '深度追猎：全部已勾选代理人',
+}
+
+CHARGE_PLAN_SOFT_LIMIT = 30
+DEFERRED_STAGE_KEY = 'deferred_common'
+
 WRITE_MODE_LABELS: dict[str, str] = {
     PlanWriteMode.MANAGED_REPLACE.value: '仅更新本插件托管条目',
     PlanWriteMode.APPEND.value: '追加到现有计划末尾',
@@ -188,9 +245,44 @@ def format_sync_timestamp(raw: str) -> str:
         return text[:16].replace('T', ' ')
 
 
+def _format_denny_short(amount: int) -> str:
+    """将丁尼数额格式化为简洁中文展示（如 `45 万`、`128.5 万`、`8,500`）。"""
+    if amount >= 10_000:
+        wan = amount / 10_000
+        if amount % 10_000 == 0:
+            return f'{int(wan)} 万'
+        return f'{wan:.1f} 万'
+    return f'{amount:,}'
+
+
+def _format_exp_short(amount: int) -> str:
+    """将经验缺口折算为高阶记录份数展示。"""
+    records = max(1, math.ceil(amount / 3000))
+    return f'{records:,} 份高阶记录'
+
+
+if DraggableListItem is not None:
+
+    class _PriorityDraggableItem(DraggableListItem):
+        """顺位工作台可拖拽条目包装器（紧致边距并承载 PriorityAgentCard）。"""
+
+        def __init__(self, avatar_id: int, index: int, card: PriorityAgentCard, parent=None) -> None:
+            super().__init__(
+                data=avatar_id,
+                index=index,
+                content_widget=card,
+                parent=parent,
+                enable_opacity_effect=False,
+            )
+            self.card = card
+            lay = self.layout()
+            if lay is not None:
+                lay.setContentsMargins(0, 3, 0, 3)
+
+
 @dataclass
 class _AggregatedDungeon:
-    """将同一副本关卡的多条拆卡条目聚合为单行展示模型（不影响实际拆卡写入）。"""
+    """将同一阶段内同一副本关卡的多条拆卡条目聚合为单行展示模型（不影响实际拆卡写入）。"""
 
     target_plan: str
     category_name: str
@@ -203,6 +295,11 @@ class _AggregatedDungeon:
     total_stamina: int = 0
     shortfall_items: list[ShortfallBadgeItem] = field(default_factory=list)
     fallback_summary: str = ''
+    stage_order: int = 0
+    stage_key: str = ''
+    stage_label: str = ''
+    avatar_id: int | None = None
+    avatar_name: str = ''
 
     @property
     def is_deep_pursuit(self) -> bool:
@@ -211,7 +308,7 @@ class _AggregatedDungeon:
 
 @dataclass
 class _TargetRowHandle:
-    """Tab 1 单行控件句柄，支持勾选/取消勾选时原地刷新样式而不重建表格。"""
+    """Tab 1 单行控件句柄，支持勾选/取消勾选时原地刷新样式与顺位徽章而不重建表格。"""
 
     visual_row: int
     checkbox: CheckBox
@@ -242,16 +339,20 @@ class _TargetRowHandle:
 
 
 def aggregate_plan_entries(summary: PlanCalculationSummary) -> list[_AggregatedDungeon]:
-    """按副本关卡聚合刷取计划条目（保留原始顺序与完整拆卡明细）。"""
-    grouped: dict[tuple[str, str, str, str], _AggregatedDungeon] = {}
-    order: list[tuple[str, str, str, str]] = []
+    """按阶段与副本关卡聚合刷取计划条目（同角色段拆卡聚合，跨角色与全局沉底段绝不误合并）。"""
+    grouped: dict[tuple[str, str, str, str, str], _AggregatedDungeon] = {}
+    order: list[tuple[str, str, str, str, str]] = []
 
-    all_entries: list[DungeonFarmEntry] = [
-        *summary.charge_plan_entries,
-        *summary.notorious_hunt_entries,
+    tagged: list[tuple[int, int, int, DungeonFarmEntry]] = [
+        *((entry.stage_order, 0, idx, entry) for idx, entry in enumerate(summary.charge_plan_entries)),
+        *((entry.stage_order, 1, idx, entry) for idx, entry in enumerate(summary.notorious_hunt_entries)),
     ]
-    for entry in all_entries:
+    if summary.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT:
+        tagged.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    for _, _, _, entry in tagged:
         key = (
+            entry.stage_key,
             entry.target_plan,
             entry.category_name,
             entry.mission_type_name,
@@ -265,6 +366,11 @@ def aggregate_plan_entries(summary: PlanCalculationSummary) -> list[_AggregatedD
                 mission_name=entry.mission_name,
                 stamina_per_run=entry.stamina_per_run,
                 fallback_summary=entry.lack_summary,
+                stage_order=entry.stage_order,
+                stage_key=entry.stage_key,
+                stage_label=entry.stage_label,
+                avatar_id=entry.avatar_id,
+                avatar_name=entry.avatar_name,
             )
             order.append(key)
         agg = grouped[key]
@@ -306,10 +412,14 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._last_summary: PlanCalculationSummary | None = None
         self._loading_ui: bool = False
         self._target_filter_key: str = 'owned'
+        self._last_non_priority_filter: str = 'owned'
         self._plan_filter_key: str = 'all'
         self._target_row_handles: dict[int, _TargetRowHandle] = {}
+        self._priority_cards: list[PriorityAgentCard] = []
+        self._priority_visible_ids: list[int] = []
         self._dividers: list[QFrame] = []
         self._theme_connected: bool = False
+        self._daily_reset_warning_active: bool = False
 
     # ─── 顶层布局构建 ─────────────────────────────────────────
 
@@ -427,37 +537,33 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         card = CardWidget(parent)
         v = QVBoxLayout(card)
         v.setContentsMargins(14, 12, 14, 12)
-        v.setSpacing(10)
+        v.setSpacing(8)
 
-        # 工具栏第一行：快捷勾选 + 目标预设 + 音擎策略
-        action_row = QHBoxLayout()
-        action_row.setSpacing(6)
+        # 工具栏第 1 行：排程策略 + 音擎策略 + 目标预设
+        strategy_row = QHBoxLayout()
+        strategy_row.setSpacing(6)
 
-        action_row.addWidget(CaptionLabel('快捷勾选：', card))
+        strategy_row.addWidget(CaptionLabel('排程策略：', card))
+        self.schedule_mode_quick_combo = ComboBox(card)
+        for lbl, val in SCHEDULE_MODE_OPTIONS:
+            self.schedule_mode_quick_combo.addItem(lbl, userData=val)
+        self.schedule_mode_quick_combo.setMinimumWidth(196)
+        self.schedule_mode_quick_combo.currentIndexChanged.connect(self._on_quick_schedule_mode_changed)
+        strategy_row.addWidget(self.schedule_mode_quick_combo)
 
-        self.quick_select_s_btn = PushButton('只选 S 级', card)
-        self.quick_select_s_btn.clicked.connect(lambda _c=False: self._quick_select_targets('S'))
-        action_row.addWidget(self.quick_select_s_btn)
+        div_strat = make_vdivider(card, height=20)
+        self._dividers.append(div_strat)
+        strategy_row.addWidget(div_strat)
 
-        self.quick_select_a_btn = PushButton('只选 A 级', card)
-        self.quick_select_a_btn.clicked.connect(lambda _c=False: self._quick_select_targets('A'))
-        action_row.addWidget(self.quick_select_a_btn)
+        strategy_row.addWidget(CaptionLabel('音擎策略：', card))
+        self.weapon_policy_quick_combo = ComboBox(card)
+        for lbl, val in WEAPON_POLICY_OPTIONS:
+            self.weapon_policy_quick_combo.addItem(lbl, userData=val)
+        self.weapon_policy_quick_combo.setMinimumWidth(276)
+        self.weapon_policy_quick_combo.currentIndexChanged.connect(self._on_quick_weapon_policy_changed)
+        strategy_row.addWidget(self.weapon_policy_quick_combo)
 
-        self.quick_select_unmaxed_btn = PushButton('仅选未满级', card)
-        self.quick_select_unmaxed_btn.clicked.connect(lambda _c=False: self._quick_select_targets('unmaxed'))
-        action_row.addWidget(self.quick_select_unmaxed_btn)
-
-        self.quick_select_all_btn = PushButton('全选', card)
-        self.quick_select_all_btn.clicked.connect(lambda _c=False: self._quick_select_targets('all'))
-        action_row.addWidget(self.quick_select_all_btn)
-
-        self.quick_select_none_btn = PushButton('取消全选', card)
-        self.quick_select_none_btn.clicked.connect(lambda _c=False: self._quick_select_targets('none'))
-        action_row.addWidget(self.quick_select_none_btn)
-
-        div = make_vdivider(card, height=20)
-        self._dividers.append(div)
-        action_row.addWidget(div)
+        strategy_row.addStretch(1)
 
         self.preset_btn = DropDownPushButton(FluentIcon.SETTING, '目标预设', card)
         preset_menu = RoundMenu(parent=self.preset_btn)
@@ -490,20 +596,46 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             )
         )
         self.preset_btn.setMenu(preset_menu)
-        action_row.addWidget(self.preset_btn)
+        strategy_row.addWidget(self.preset_btn)
+        v.addLayout(strategy_row)
+
+        # 工具栏第 2 行：快捷勾选 + 搜索框
+        action_row = QHBoxLayout()
+        action_row.setSpacing(6)
+
+        action_row.addWidget(CaptionLabel('快捷勾选：', card))
+
+        self.quick_select_s_btn = PushButton('只选 S 级', card)
+        self.quick_select_s_btn.clicked.connect(lambda _c=False: self._quick_select_targets('S'))
+        action_row.addWidget(self.quick_select_s_btn)
+
+        self.quick_select_a_btn = PushButton('只选 A 级', card)
+        self.quick_select_a_btn.clicked.connect(lambda _c=False: self._quick_select_targets('A'))
+        action_row.addWidget(self.quick_select_a_btn)
+
+        self.quick_select_unmaxed_btn = PushButton('仅选未满级', card)
+        self.quick_select_unmaxed_btn.clicked.connect(lambda _c=False: self._quick_select_targets('unmaxed'))
+        action_row.addWidget(self.quick_select_unmaxed_btn)
+
+        self.quick_select_all_btn = PushButton('全选', card)
+        self.quick_select_all_btn.clicked.connect(lambda _c=False: self._quick_select_targets('all'))
+        action_row.addWidget(self.quick_select_all_btn)
+
+        self.quick_select_none_btn = PushButton('取消全选', card)
+        self.quick_select_none_btn.clicked.connect(lambda _c=False: self._quick_select_targets('none'))
+        action_row.addWidget(self.quick_select_none_btn)
 
         action_row.addStretch(1)
 
-        action_row.addWidget(CaptionLabel('音擎策略：', card))
-        self.weapon_policy_quick_combo = ComboBox(card)
-        for lbl, val in WEAPON_POLICY_OPTIONS:
-            self.weapon_policy_quick_combo.addItem(lbl, userData=val)
-        self.weapon_policy_quick_combo.setMinimumWidth(276)
-        self.weapon_policy_quick_combo.currentIndexChanged.connect(self._on_quick_weapon_policy_changed)
-        action_row.addWidget(self.weapon_policy_quick_combo)
+        self.target_search_edit = SearchLineEdit(card)
+        self.target_search_edit.setPlaceholderText('搜索代理人 / 音擎')
+        self.target_search_edit.setMinimumWidth(180)
+        self.target_search_edit.setMaximumWidth(230)
+        self.target_search_edit.textChanged.connect(self._on_target_search_changed)
+        action_row.addWidget(self.target_search_edit)
         v.addLayout(action_row)
 
-        # 工具栏第二行：视图筛选胶囊组 + 搜索框 + 统计
+        # 工具栏第 3 行：视图筛选胶囊组 + 统计
         filter_row = QHBoxLayout()
         filter_row.setSpacing(5)
 
@@ -519,21 +651,21 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self.target_filter_pills[key] = pill
             filter_row.addWidget(pill)
 
-        filter_row.addSpacing(4)
-        self.target_search_edit = SearchLineEdit(card)
-        self.target_search_edit.setPlaceholderText('搜索代理人 / 音擎')
-        self.target_search_edit.setMinimumWidth(162)
-        self.target_search_edit.setMaximumWidth(210)
-        self.target_search_edit.textChanged.connect(lambda _t='': self._refresh_target_table(preserve_scroll=False))
-        filter_row.addWidget(self.target_search_edit)
-
         filter_row.addStretch(1)
         self.target_count_label = CaptionLabel('已勾选 0 / 0 位', card)
         filter_row.addWidget(self.target_count_label)
         v.addLayout(filter_row)
 
-        # 培养目标清单表格
-        self.target_table = TableWidget(card)
+        # 条件摘要条：仅「按代理人顺位」模式下显示
+        self.priority_summary_strip = PrioritySummaryStrip(card)
+        self.priority_summary_strip.adjust_btn.clicked.connect(self._on_toggle_priority_workbench)
+        v.addWidget(self.priority_summary_strip)
+
+        # 主体视图栈：0 = 常规培养目标表，1 = 顺位工作台（拖拽 + 置顶/上下移）
+        self.target_view_stack = QStackedWidget(card)
+
+        # Page 0: 培养目标清单表格
+        self.target_table = TableWidget(self.target_view_stack)
         self.target_table.setColumnCount(7)
         self.target_table.setHorizontalHeaderLabels(
             ['勾选', '代理人', '等级 / 突破', '核心技', '普通技 (现 → 目标)', '音擎核算', '操作']
@@ -556,7 +688,81 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
         self.target_table.setColumnWidth(6, 98)
         self.target_table.setMinimumHeight(380)
-        v.addWidget(self.target_table, stretch=1)
+        self.target_view_stack.addWidget(self.target_table)
+
+        # Page 1: 顺位工作台（位于普通页面容器内，不使用 MessageBoxBase，避免拖拽透明效果偏移）
+        self.priority_workbench = QWidget(self.target_view_stack)
+        pw_lay = QVBoxLayout(self.priority_workbench)
+        pw_lay.setContentsMargins(0, 2, 0, 0)
+        pw_lay.setSpacing(8)
+
+        pw_bar = QHBoxLayout()
+        pw_bar.setContentsMargins(2, 0, 2, 0)
+        pw_bar.setSpacing(8)
+        self.priority_workbench_hint = CaptionLabel(
+            '拖动卡片或使用右侧按钮调整顺位，排程将按自上而下顺序依次完成各代理人材料；取消勾选不会丢失已排顺位。',
+            self.priority_workbench,
+        )
+        self.priority_workbench_hint.setWordWrap(True)
+        pw_bar.addWidget(self.priority_workbench_hint, stretch=1)
+
+        self.reset_priority_btn = PushButton(FluentIcon.HISTORY, '重置默认顺位', self.priority_workbench)
+        self.reset_priority_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_priority_btn.clicked.connect(self._on_reset_priority_order)
+        pw_bar.addWidget(self.reset_priority_btn)
+
+        self.exit_priority_btn = PushButton('返回目标列表', self.priority_workbench)
+        self.exit_priority_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.exit_priority_btn.clicked.connect(self._on_exit_priority_workbench)
+        pw_bar.addWidget(self.exit_priority_btn)
+        pw_lay.addLayout(pw_bar)
+
+        self.priority_scroll_area = QScrollArea(self.priority_workbench)
+        self.priority_scroll_area.setWidgetResizable(True)
+        self.priority_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.priority_scroll_area.setStyleSheet(
+            'QScrollArea { background: transparent; border: none; }'
+            'QScrollArea > QWidget > QWidget { background: transparent; }'
+        )
+        self.priority_scroll_area.setMinimumHeight(340)
+
+        self._priority_list_container = QWidget(self.priority_scroll_area)
+        self._priority_list_container.setStyleSheet('background: transparent; border: none;')
+        self._priority_container_layout = QVBoxLayout(self._priority_list_container)
+        self._priority_container_layout.setContentsMargins(0, 0, 2, 0)
+        self._priority_container_layout.setSpacing(4)
+
+        if DraggableList is not None:
+            self.priority_drag_list: Any = DraggableList(self._priority_list_container)
+            drag_lay = self.priority_drag_list.layout()
+            if drag_lay is not None:
+                drag_lay.setContentsMargins(0, 0, 0, 4)
+                drag_lay.setSpacing(2)
+            self.priority_drag_list.order_changed.connect(self._on_priority_drag_order_changed)
+            self._priority_container_layout.addWidget(self.priority_drag_list)
+            self._priority_fallback_layout: QVBoxLayout | None = None
+        else:  # pragma: no cover
+            self.priority_drag_list = None
+            self._priority_fallback_layout = QVBoxLayout()
+            self._priority_fallback_layout.setContentsMargins(0, 0, 0, 4)
+            self._priority_fallback_layout.setSpacing(6)
+            self._priority_container_layout.addLayout(self._priority_fallback_layout)
+
+        self.priority_empty_label = CaptionLabel(
+            '当前没有已勾选的代理人，请点击「返回目标列表」勾选培养目标后再调整顺位。',
+            self._priority_list_container,
+        )
+        self.priority_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.priority_empty_label.setVisible(False)
+        self._priority_container_layout.addWidget(self.priority_empty_label)
+        self._priority_container_layout.addStretch(1)
+
+        self.priority_scroll_area.setWidget(self._priority_list_container)
+        pw_lay.addWidget(self.priority_scroll_area, stretch=1)
+
+        self.target_view_stack.addWidget(self.priority_workbench)
+        self.target_view_stack.setCurrentIndex(0)
+        v.addWidget(self.target_view_stack, stretch=1)
 
         return card
 
@@ -729,34 +935,54 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         g1 = QGridLayout()
         self._configure_settings_grid(g1)
 
-        g1.addWidget(self._make_setting_label('音擎核算策略：', calc_card), 0, 0)
+        g1.addWidget(self._make_setting_label('排程策略：', calc_card), 0, 0)
+        self.schedule_mode_combo = ComboBox(calc_card)
+        for lbl, val in SCHEDULE_MODE_OPTIONS:
+            self.schedule_mode_combo.addItem(lbl, userData=val)
+        self.schedule_mode_combo.setMinimumWidth(280)
+        g1.addWidget(self.schedule_mode_combo, 0, 1)
+
+        g1.addWidget(self._make_setting_label('通用资源沉底：', calc_card), 0, 3)
+        self.common_priority_combo = ComboBox(calc_card)
+        for lbl, val in COMMON_PRIORITY_OPTIONS:
+            self.common_priority_combo.addItem(lbl, userData=val)
+        g1.addWidget(self.common_priority_combo, 0, 4)
+
+        g1.addWidget(self._make_setting_label('音擎核算策略：', calc_card), 1, 0)
         self.weapon_policy_combo = ComboBox(calc_card)
         for lbl, val in WEAPON_POLICY_OPTIONS:
             self.weapon_policy_combo.addItem(lbl, userData=val)
         self.weapon_policy_combo.setMinimumWidth(280)
-        g1.addWidget(self.weapon_policy_combo, 0, 1)
+        g1.addWidget(self.weapon_policy_combo, 1, 1)
 
-        g1.addWidget(self._make_setting_label('每日估算电量：', calc_card), 0, 3)
+        g1.addWidget(self._make_setting_label('每日估算电量：', calc_card), 1, 3)
         self.daily_stamina_spin = SpinBox(calc_card)
         self.daily_stamina_spin.setRange(60, 1000)
         self.daily_stamina_spin.setSingleStep(20)
         self.daily_stamina_spin.setValue(240)
-        g1.addWidget(self.daily_stamina_spin, 0, 4)
+        g1.addWidget(self.daily_stamina_spin, 1, 4)
 
-        g1.addWidget(self._make_setting_label('三阶材料折算：', calc_card), 1, 0)
+        g1.addWidget(self._make_setting_label('三阶材料折算：', calc_card), 2, 0)
         self.synth_combo = ComboBox(calc_card)
         self.synth_combo.addItem('保守单向 3 合 1（高阶不反拆）', userData=SynthesisMode.CONSERVATIVE_UP.value)
         self.synth_combo.addItem('官方双向折算（按 1:3:9 等效合算）', userData=SynthesisMode.BIDIRECTIONAL.value)
         self.synth_combo.setMinimumWidth(280)
-        g1.addWidget(self.synth_combo, 1, 1)
+        g1.addWidget(self.synth_combo, 2, 1)
 
-        g1.addWidget(self._make_setting_label('掉落率基准：', calc_card), 1, 3)
+        g1.addWidget(self._make_setting_label('掉落率基准：', calc_card), 2, 3)
         self.drop_combo = ComboBox(calc_card)
         self.drop_combo.addItem('期望中值（推荐）', userData=DropRateMode.EXPECTED.value)
         self.drop_combo.addItem('保守下界（按最低掉落区间估算）', userData=DropRateMode.CONSERVATIVE.value)
-        g1.addWidget(self.drop_combo, 1, 4)
+        g1.addWidget(self.drop_combo, 2, 4)
 
         cv.addLayout(g1)
+
+        self.common_priority_hint_label = CaptionLabel(
+            '合并总算模式已默认将丁尼排在副本队列末尾；切换为「按代理人顺位」后可配置通用资源沉底策略。',
+            calc_card,
+        )
+        self.common_priority_hint_label.setWordWrap(True)
+        cv.addWidget(self.common_priority_hint_label)
 
         calc_div = make_hdivider(calc_card)
         self._dividers.append(calc_div)
@@ -828,7 +1054,20 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.buff_combo.addItem('第 3 个 BUFF', userData=3)
         g2.addWidget(self.buff_combo, 1, 1)
 
+        g2.addWidget(self._make_setting_label('深度追猎范围：', write_card), 1, 3)
+        self.deep_pursuit_combo = ComboBox(write_card)
+        for lbl, val in DEEP_PURSUIT_OPTIONS_AGGREGATE:
+            self.deep_pursuit_combo.addItem(lbl, userData=val)
+        g2.addWidget(self.deep_pursuit_combo, 1, 4)
+
         wv.addLayout(g2)
+
+        self.deep_pursuit_hint_label = CaptionLabel(
+            '恶名狩猎超出每周 3 次免费额度时，深度追猎按 60 电量/场写入体力计划；「仅首位待培养代理人」仅在顺位模式下可用。',
+            write_card,
+        )
+        self.deep_pursuit_hint_label.setWordWrap(True)
+        wv.addWidget(self.deep_pursuit_hint_label)
 
         write_div = make_hdivider(write_card)
         self._dividers.append(write_div)
@@ -837,40 +1076,34 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         exec_row = QHBoxLayout()
         exec_row.setContentsMargins(0, 2, 0, 0)
         exec_row.setSpacing(14)
-        exec_lbl = self._make_setting_label('自动与周本：', write_card)
-        exec_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        exec_lbl = self._make_setting_label('自动运行：', write_card)
+        exec_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         exec_row.addWidget(exec_lbl)
 
-        exec_cbs = QVBoxLayout()
-        exec_cbs.setContentsMargins(0, 0, 0, 0)
-        exec_cbs.setSpacing(10)
-        self.deep_pursuit_cb = CheckBox(
-            '恶名狩猎超出每周 3 次免费额度时，将剩余场次写入体力计划「深度追猎」（60 电量/场）',
-            write_card,
-        )
         self.auto_write_cb = CheckBox('在「一条龙」中运行本应用时自动重算并写入计划', write_card)
-        exec_cbs.addWidget(self.deep_pursuit_cb)
-        exec_cbs.addWidget(self.auto_write_cb)
-        exec_row.addLayout(exec_cbs, stretch=1)
+        exec_row.addWidget(self.auto_write_cb)
+        exec_row.addStretch(1)
         wv.addLayout(exec_row)
 
         outer.addWidget(write_card)
         outer.addStretch(1)
 
         # 绑定设置变更事件
+        self.schedule_mode_combo.currentIndexChanged.connect(self._on_settings_schedule_mode_changed)
+        self.common_priority_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.weapon_policy_combo.currentIndexChanged.connect(self._on_settings_weapon_policy_changed)
         self.synth_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.drop_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.write_mode_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.team_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.buff_combo.currentIndexChanged.connect(self._on_strategy_changed)
+        self.deep_pursuit_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.daily_stamina_spin.valueChanged.connect(self._on_strategy_changed)
         self.strip_mindscape_cb.stateChanged.connect(self._on_strip_mindscape_changed)
         for cb in (
             self.inc_denny_cb,
             self.inc_agent_exp_cb,
             self.inc_weapon_exp_cb,
-            self.deep_pursuit_cb,
             self.auto_write_cb,
         ):
             cb.stateChanged.connect(self._on_strategy_changed)
@@ -885,6 +1118,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         for tile in (self.kpi_stamina, self.kpi_targets, self.kpi_charge, self.kpi_hunt):
             tile.refresh_theme()
         self.notice_banner.refresh_theme()
+        self.priority_summary_strip.refresh_theme()
+        for card in self._priority_cards:
+            card.refresh_theme()
         for div in self._dividers:
             apply_divider_style(div)
         self._refresh_target_table(preserve_scroll=True)
@@ -893,7 +1129,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._render_material_table()
 
     def _outer_scroll_area(self) -> QScrollArea | None:
-        return self.findChild(QScrollArea)
+        priority_sa = getattr(self, 'priority_scroll_area', None)
+        for child in self.findChildren(QScrollArea):
+            if child is not priority_sa:
+                return child
+        return None
 
     def _capture_scroll_state(self) -> tuple[int, int]:
         table_val = self.target_table.verticalScrollBar().value()
@@ -936,6 +1176,74 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             return WeaponPlanPolicy(raw)
         return WeaponPlanPolicy.SIGNATURE_ONLY
 
+    def _current_schedule_mode(self) -> PlanScheduleMode:
+        raw = str(self.schedule_mode_combo.currentData() or PlanScheduleMode.AGGREGATE.value)
+        if raw in (m.value for m in PlanScheduleMode):
+            return PlanScheduleMode(raw)
+        return PlanScheduleMode.AGGREGATE
+
+    def _current_common_resource_priority(self) -> CommonResourcePriority:
+        raw = str(
+            self.common_priority_combo.currentData()
+            or CommonResourcePriority.DENNY_GLOBAL_LAST.value
+        )
+        if raw in (m.value for m in CommonResourcePriority):
+            return CommonResourcePriority(raw)
+        return CommonResourcePriority.DENNY_GLOBAL_LAST
+
+    def _current_deep_pursuit_scope(self) -> DeepPursuitScope:
+        raw = str(self.deep_pursuit_combo.currentData() or DeepPursuitScope.DISABLED.value)
+        if raw in (m.value for m in DeepPursuitScope):
+            scope = DeepPursuitScope(raw)
+        else:
+            scope = DeepPursuitScope.DISABLED
+        if (
+            self._current_schedule_mode() == PlanScheduleMode.AGGREGATE
+            and scope == DeepPursuitScope.FIRST_AGENT
+        ):
+            return DeepPursuitScope.DISABLED
+        return scope
+
+    def _is_priority_workbench_active(self) -> bool:
+        return (
+            self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
+            and self._target_filter_key == 'enabled'
+        )
+
+    def _sync_schedule_dependent_controls(self, preferred_deep_scope: str | None = None) -> None:
+        """根据当前排程策略刷新联动控件状态（沉底策略可用性、深度追猎选项、顺位摘要条与工作台视图）。"""
+        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
+
+        self.common_priority_combo.setEnabled(is_sequential)
+        if is_sequential:
+            self.common_priority_hint_label.setText(
+                '按代理人顺位模式下优先完成前序代理人材料；全局沉底资源将在全部顺位代理人硬材料完成后统一刷取。'
+            )
+        else:
+            self.common_priority_hint_label.setText(
+                '合并总算模式已默认将丁尼排在副本队列末尾；切换为「按代理人顺位」后可配置通用资源沉底策略。'
+            )
+
+        target_dp = preferred_deep_scope
+        if target_dp is None:
+            target_dp = str(
+                self.deep_pursuit_combo.currentData()
+                or (self._config.deep_pursuit_scope if self._config else DeepPursuitScope.DISABLED.value)
+            )
+        if not is_sequential and target_dp == DeepPursuitScope.FIRST_AGENT.value:
+            target_dp = DeepPursuitScope.DISABLED.value
+
+        options = DEEP_PURSUIT_OPTIONS_SEQUENTIAL if is_sequential else DEEP_PURSUIT_OPTIONS_AGGREGATE
+        self.deep_pursuit_combo.blockSignals(True)
+        self.deep_pursuit_combo.clear()
+        for lbl, val in options:
+            self.deep_pursuit_combo.addItem(lbl, userData=val)
+        self._set_combo_by_data(self.deep_pursuit_combo, target_dp)
+        self.deep_pursuit_combo.blockSignals(False)
+
+        self.priority_summary_strip.setVisible(is_sequential)
+        self.target_view_stack.setCurrentIndex(1 if self._is_priority_workbench_active() else 0)
+
     def on_interface_shown(self) -> None:
         VerticalScrollInterface.on_interface_shown(self)
         self._load_config_and_state()
@@ -954,6 +1262,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._snapshot = store.load_snapshot(idx)
             self._populate_team_combo()
 
+            self._set_combo_by_data(self.schedule_mode_combo, self._config.schedule_mode)
+            self._set_combo_by_data(self.schedule_mode_quick_combo, self._config.schedule_mode)
+            self._set_combo_by_data(self.common_priority_combo, self._config.common_resource_priority)
             self._set_combo_by_data(self.weapon_policy_combo, self._config.weapon_policy)
             self._set_combo_by_data(self.weapon_policy_quick_combo, self._config.weapon_policy)
             self._set_combo_by_data(self.synth_combo, self._config.synthesis_mode)
@@ -965,15 +1276,16 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self.inc_denny_cb.setChecked(self._config.include_denny)
             self.inc_agent_exp_cb.setChecked(self._config.include_agent_exp)
             self.inc_weapon_exp_cb.setChecked(self._config.include_weapon_exp)
-            self.deep_pursuit_cb.setChecked(self._config.allow_deep_pursuit)
             self.auto_write_cb.setChecked(self._config.auto_write_on_run)
             self.strip_mindscape_cb.setChecked(self._state.strip_mindscape_bonus)
+
+            self._sync_schedule_dependent_controls(preferred_deep_scope=self._config.deep_pursuit_scope)
 
             if self._snapshot is not None:
                 self._sync_targets_from_snapshot(self._snapshot)
 
             self._refresh_snapshot_banner()
-            self._refresh_target_table(preserve_scroll=False)
+            self._refresh_active_target_view(preserve_scroll=False)
             self._refresh_plan_meta()
         finally:
             self._loading_ui = False
@@ -1001,6 +1313,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
     def _save_strategy_config(self) -> None:
         if self._loading_ui or self._config is None:
             return
+        self._config.schedule_mode = self._current_schedule_mode().value
+        self._config.common_resource_priority = self._current_common_resource_priority().value
         self._config.weapon_policy = str(
             self.weapon_policy_combo.currentData() or WeaponPlanPolicy.SIGNATURE_ONLY.value
         )
@@ -1015,8 +1329,33 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._config.include_denny = self.inc_denny_cb.isChecked()
         self._config.include_agent_exp = self.inc_agent_exp_cb.isChecked()
         self._config.include_weapon_exp = self.inc_weapon_exp_cb.isChecked()
-        self._config.allow_deep_pursuit = self.deep_pursuit_cb.isChecked()
+        self._config.deep_pursuit_scope = self._current_deep_pursuit_scope().value
         self._config.auto_write_on_run = self.auto_write_cb.isChecked()
+
+    def _apply_schedule_mode_change(self, val: Any, *, from_quick: bool) -> None:
+        if self._loading_ui:
+            return
+        self._loading_ui = True
+        try:
+            if from_quick:
+                self._set_combo_by_data(self.schedule_mode_combo, val)
+            else:
+                self._set_combo_by_data(self.schedule_mode_quick_combo, val)
+            self._sync_schedule_dependent_controls()
+        finally:
+            self._loading_ui = False
+
+        self._save_strategy_config()
+        self._refresh_active_target_view(preserve_scroll=True)
+        self._refresh_plan_meta()
+        if self._snapshot is not None:
+            self.recalculate_from_snapshot()
+
+    def _on_quick_schedule_mode_changed(self) -> None:
+        self._apply_schedule_mode_change(self.schedule_mode_quick_combo.currentData(), from_quick=True)
+
+    def _on_settings_schedule_mode_changed(self) -> None:
+        self._apply_schedule_mode_change(self.schedule_mode_combo.currentData(), from_quick=False)
 
     def _on_quick_weapon_policy_changed(self) -> None:
         if self._loading_ui:
@@ -1026,7 +1365,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._set_combo_by_data(self.weapon_policy_combo, val)
         self._loading_ui = False
         self._save_strategy_config()
-        self._refresh_target_table(preserve_scroll=True)
+        self._refresh_active_target_view(preserve_scroll=True)
         if self._snapshot is not None:
             self.recalculate_from_snapshot()
 
@@ -1038,7 +1377,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._set_combo_by_data(self.weapon_policy_quick_combo, val)
         self._loading_ui = False
         self._save_strategy_config()
-        self._refresh_target_table(preserve_scroll=True)
+        self._refresh_active_target_view(preserve_scroll=True)
         if self._snapshot is not None:
             self.recalculate_from_snapshot()
 
@@ -1055,7 +1394,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             return
         self._state.strip_mindscape_bonus = self.strip_mindscape_cb.isChecked()
         self._get_store().save(self.ctx.current_instance_idx, self._state)
-        self._refresh_target_table(preserve_scroll=True)
+        self._refresh_active_target_view(preserve_scroll=True)
         if self._snapshot is not None:
             self.recalculate_from_snapshot()
 
@@ -1114,7 +1453,20 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         team_txt = self.team_combo.currentText() or '沿用游戏内当前配队'
         buff_num = int(self.buff_combo.currentData() or 1)
-        dp_txt = '开启深度追猎' if self.deep_pursuit_cb.isChecked() else '恶名狩猎仅使用每周免费额度'
+        sched_mode = self._current_schedule_mode()
+        sched_lbl = SCHEDULE_MODE_LABELS.get(sched_mode.value, '合并总算')
+        if sched_mode == PlanScheduleMode.SEQUENTIAL_AGENT:
+            common_lbl = COMMON_PRIORITY_LABELS.get(
+                self._current_common_resource_priority().value,
+                '仅丁尼全局沉底',
+            )
+            sched_txt = f'策略：{sched_lbl}（{common_lbl}）'
+        else:
+            sched_txt = f'策略：{sched_lbl}'
+        dp_txt = DEEP_PURSUIT_LABELS.get(
+            self._current_deep_pursuit_scope().value,
+            '恶名狩猎仅使用每周免费额度',
+        )
 
         summary = self._last_summary
         if summary is not None and (summary.charge_plan_entries or summary.notorious_hunt_entries):
@@ -1122,10 +1474,18 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             cp_raw = len(summary.charge_plan_entries)
             cp_stages = sum(1 for r in agg_rows if r.target_plan == 'charge_plan')
             nh_raw = len(summary.notorious_hunt_entries)
-            prefix = f'将写入体力计划 {cp_raw} 条（{cp_stages} 个关卡）· 恶名狩猎 {nh_raw} 条 | '
+            fulfilled_skipped = (
+                sum(1 for st in summary.agent_stages if st.already_fulfilled)
+                if summary.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT
+                else 0
+            )
+            skip_note = f' · 已达标跳过 {fulfilled_skipped} 位' if fulfilled_skipped > 0 else ''
+            prefix = f'将写入体力计划 {cp_raw} 条（{cp_stages} 个关卡）· 恶名狩猎 {nh_raw} 条{skip_note} | '
         else:
             prefix = ''
-        self.plan_meta_label.setText(f'{prefix}写入模式：{wm} · {team_txt} · 恶名狩猎第 {buff_num} BUFF · {dp_txt}')
+        self.plan_meta_label.setText(
+            f'{prefix}{sched_txt} · 写入模式：{wm} · {team_txt} · 恶名狩猎第 {buff_num} BUFF · {dp_txt}'
+        )
 
     # ─── 快照导入与全量代理人同步 ─────────────────────────────
 
@@ -1209,6 +1569,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 synced.append(self._make_default_target(av, enabled=init_enabled))
 
         self._state.targets = synced
+        if not self._state.priority_avatar_ids and snapshot.selected_avatar_ids:
+            seed_ids = [*snapshot.selected_avatar_ids, *(t.avatar_id for t in synced)]
+            self._state.ensure_priority_order(seed_ids)
+        else:
+            self._state.ensure_priority_order([t.avatar_id for t in synced])
 
     def import_snapshot(self, snapshot: CultivateSnapshot) -> None:
         """保存并激活导入的快照；自动同步全部代理人至培养目标清单并立即离线核算。"""
@@ -1233,20 +1598,360 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         store.save(idx, self._state)
 
         self._refresh_snapshot_banner()
-        self._refresh_target_table(preserve_scroll=False)
+        self._refresh_active_target_view(preserve_scroll=False)
         self.recalculate_from_snapshot()
         unlocked_cnt = sum(1 for a in snapshot.avatars if a.unlocked)
         self._notify_success(
             f'快照导入完成：已加载 {unlocked_cnt} 位已拥有代理人（总计 {len(snapshot.avatars)} 位）与 {len(snapshot.inventory_by_name)} 项背包库存。'
         )
 
+    # ─── 顺位队列管理与工作台交互 ─────────────────────────────
+
+    def _enabled_rank_map(self) -> dict[int, int]:
+        self._state.ensure_priority_order()
+        return {
+            target.avatar_id: rank
+            for rank, target in enumerate(self._state.ordered_enabled_targets(), start=1)
+        }
+
+    def _describe_agent_brief(self, target: CultivateTarget, av: Any, resolved_wp: Any) -> str:
+        """生成简洁单行培养目标摘要，供顺位卡片与刷本计划分组头共用。"""
+        if av is None:
+            return f'目标 Lv.{target.target_level}'
+
+        policy = self._current_weapon_policy()
+        strip_bonus = self._state.strip_mindscape_bonus
+        weapon_catalog = self._snapshot.weapon_catalog if self._snapshot else {}
+        if is_target_fulfilled(
+            av,
+            target,
+            weapon_catalog=weapon_catalog,
+            weapon_policy=policy,
+            strip_mindscape_bonus=strip_bonus,
+        ):
+            return '当前目标已全部达标（不消耗电量）'
+
+        parts: list[str] = []
+        if av.unlocked:
+            cap = avatar_level_cap(av.promotes)
+            if av.level < target.target_level:
+                parts.append(f'Lv.{av.level}/{cap} → {target.target_level}')
+            else:
+                parts.append(f'Lv.{av.level}')
+        else:
+            parts.append(f'Lv.1 → {target.target_level}')
+
+        core_cur_num = av.skills.get(SkillType.CORE.value, 1) if av.unlocked else 1
+        core_tgt_num = int(target.target_skills.get(SkillType.CORE.value, 7))
+        if core_cur_num < core_tgt_num:
+            c_cur = CORE_SKILL_LABELS.get(core_cur_num, '0')
+            c_tgt = CORE_SKILL_LABELS.get(core_tgt_num, 'F')
+            parts.append(f'核心 {c_cur}→{c_tgt}')
+
+        base_skills = get_agent_base_skills(av, strip_mindscape_bonus=strip_bonus)
+        cur_list = [base_skills.get(st, 1) for st in NORMAL_SKILL_TYPES]
+        tgt_list = [int(target.target_skills.get(st, 1)) for st in NORMAL_SKILL_TYPES]
+        if any(c < tg for c, tg in zip(cur_list, tgt_list, strict=True)):
+            tgt_str = str(tgt_list[0]) if len(set(tgt_list)) == 1 else '/'.join(str(x) for x in tgt_list)
+            parts.append(f'技能 {"/".join(str(x) for x in cur_list)} → {tgt_str}')
+
+        if (
+            resolved_wp is not None
+            and resolved_wp.weapon_id is not None
+            and resolved_wp.current_level < target.target_weapon_level
+        ):
+            parts.append(f'{resolved_wp.name} Lv.{resolved_wp.current_level}→{target.target_weapon_level}')
+
+        return ' · '.join(parts)
+
+    def _refresh_priority_summary_strip(self) -> None:
+        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
+        self.priority_summary_strip.setVisible(is_sequential)
+        if not is_sequential:
+            return
+
+        av_map = {a.avatar_id: a for a in (self._snapshot.avatars if self._snapshot else [])}
+        weapon_catalog = self._snapshot.weapon_catalog if self._snapshot else {}
+        policy = self._current_weapon_policy()
+        strip_bonus = self._state.strip_mindscape_bonus
+
+        self._state.ensure_priority_order()
+        ordered = self._state.ordered_enabled_targets()
+        seq_items: list[tuple[int, str, bool]] = []
+        for rank, target in enumerate(ordered, start=1):
+            av = av_map.get(target.avatar_id)
+            name = target.avatar_name or (av.name if av else f'代理人#{target.avatar_id}')
+            fulfilled = (
+                is_target_fulfilled(
+                    av,
+                    target,
+                    weapon_catalog=weapon_catalog,
+                    weapon_policy=policy,
+                    strip_mindscape_bonus=strip_bonus,
+                )
+                if av is not None
+                else False
+            )
+            seq_items.append((rank, name, fulfilled))
+
+        self.priority_summary_strip.set_sequence(
+            seq_items,
+            in_workbench=self._is_priority_workbench_active(),
+        )
+
+    def _sync_target_table_rank_badges(self) -> None:
+        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
+        rank_map = self._enabled_rank_map() if is_sequential else {}
+        for tidx, handle in self._target_row_handles.items():
+            if 0 <= tidx < len(self._state.targets):
+                target = self._state.targets[tidx]
+                handle.agent_cell.set_rank(
+                    rank_map.get(target.avatar_id) if (is_sequential and target.enabled) else None
+                )
+
+    def _clear_priority_workbench_items(self) -> None:
+        self._priority_cards.clear()
+        self._priority_visible_ids.clear()
+        if self.priority_drag_list is not None:
+            self.priority_drag_list.clear()
+        elif self._priority_fallback_layout is not None:  # pragma: no cover
+            while self._priority_fallback_layout.count():
+                item = self._priority_fallback_layout.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+
+    def _refresh_priority_workbench(self, *, preserve_scroll: bool = True) -> None:
+        scroll_val = self.priority_scroll_area.verticalScrollBar().value() if preserve_scroll else 0
+        self._clear_priority_workbench_items()
+
+        av_map = {a.avatar_id: a for a in (self._snapshot.avatars if self._snapshot else [])}
+        weapon_catalog = self._snapshot.weapon_catalog if self._snapshot else {}
+        policy = self._current_weapon_policy()
+        strip_bonus = self._state.strip_mindscape_bonus
+        kw = self.target_search_edit.text().strip().lower()
+
+        self._state.ensure_priority_order()
+        ordered = self._state.ordered_enabled_targets()
+        visible: list[tuple[int, CultivateTarget, Any, bool, Any]] = []
+        for rank, target in enumerate(ordered, start=1):
+            av = av_map.get(target.avatar_id)
+            resolved_wp = (
+                resolve_effective_weapon(av, target, weapon_catalog=weapon_catalog, weapon_policy=policy)
+                if av is not None
+                else None
+            )
+            if kw:
+                hay = ' '.join(
+                    [
+                        target.avatar_name or (av.name if av else ''),
+                        resolved_wp.name if resolved_wp else '',
+                        resolved_wp.signature_name if resolved_wp else '',
+                    ]
+                ).lower()
+                if kw not in hay:
+                    continue
+            fulfilled = (
+                is_target_fulfilled(
+                    av,
+                    target,
+                    weapon_catalog=weapon_catalog,
+                    weapon_policy=policy,
+                    strip_mindscape_bonus=strip_bonus,
+                )
+                if av is not None
+                else False
+            )
+            visible.append((rank, target, av, fulfilled, resolved_wp))
+
+        self._update_target_counters_and_pills()
+        self._refresh_priority_summary_strip()
+
+        if not visible:
+            if kw and ordered:
+                self.priority_empty_label.setText('未找到匹配的已勾选代理人，请清空搜索词后查看完整顺位列表。')
+            else:
+                self.priority_empty_label.setText('当前没有已勾选的代理人，请点击「返回目标列表」勾选培养目标后再调整顺位。')
+            self.priority_empty_label.setVisible(True)
+            if self.priority_drag_list is not None:
+                self.priority_drag_list.setVisible(False)
+            return
+
+        self.priority_empty_label.setVisible(False)
+        if self.priority_drag_list is not None:
+            self.priority_drag_list.setVisible(True)
+
+        total_vis = len(visible)
+        for pos, (_global_rank, target, av, fulfilled, resolved_wp) in enumerate(visible):
+            rarity = av.rarity if av and av.rarity else '?'
+            name = target.avatar_name or (av.name if av else f'代理人#{target.avatar_id}')
+            if av and av.unlocked:
+                sub_tag = f'{av.rank}影'
+            elif av:
+                sub_tag = '预告' if av.is_teaser else '未拥有'
+            else:
+                sub_tag = ''
+            brief = self._describe_agent_brief(target, av, resolved_wp)
+            card = PriorityAgentCard(
+                avatar_id=target.avatar_id,
+                rank=pos + 1,
+                total_count=total_vis,
+                rarity=rarity,
+                name=name,
+                sub_tag=sub_tag,
+                progress_text=brief,
+                fulfilled=fulfilled,
+                tooltip=f'{name} · {brief}',
+            )
+            card.move_top_requested.connect(lambda aid: self._move_priority_agent(aid, 'top'))
+            card.move_up_requested.connect(lambda aid: self._move_priority_agent(aid, 'up'))
+            card.move_down_requested.connect(lambda aid: self._move_priority_agent(aid, 'down'))
+            card.edit_requested.connect(self._on_edit_target_by_avatar_id)
+            self._priority_cards.append(card)
+            self._priority_visible_ids.append(target.avatar_id)
+
+            if self.priority_drag_list is not None and DraggableListItem is not None:
+                drag_item = _PriorityDraggableItem(
+                    avatar_id=target.avatar_id,
+                    index=pos,
+                    card=card,
+                    parent=self.priority_drag_list,
+                )
+                self.priority_drag_list.add_list_item(drag_item)
+            elif self._priority_fallback_layout is not None:  # pragma: no cover
+                self._priority_fallback_layout.addWidget(card)
+
+        if preserve_scroll:
+            sb = self.priority_scroll_area.verticalScrollBar()
+            sb.setValue(min(scroll_val, sb.maximum()))
+
+    def _apply_visible_priority_order(self, new_visible_ids: list[int]) -> None:
+        """将可见子集的新顺位写回 `priority_avatar_ids` 对应槽位，完整保留未勾选或隐藏角色原顺位。"""
+        self._state.ensure_priority_order()
+        ordered_unique: list[int] = []
+        seen: set[int] = set()
+        for raw in new_visible_ids:
+            aid = int(raw)
+            if aid not in seen:
+                seen.add(aid)
+                ordered_unique.append(aid)
+
+        if not ordered_unique:
+            return
+
+        current = list(self._state.priority_avatar_ids)
+        for aid in ordered_unique:
+            if aid not in current:
+                current.append(aid)
+
+        slots = [idx for idx, aid in enumerate(current) if aid in seen]
+        for slot_idx, aid in zip(slots, ordered_unique, strict=True):
+            current[slot_idx] = aid
+
+        self._state.priority_avatar_ids = current
+        self._get_store().save(self.ctx.current_instance_idx, self._state)
+
+    def _on_priority_drag_order_changed(self, new_data_list: list[Any]) -> None:
+        """响应 DraggableList 拖拽排程完成信号：原地更新卡片编号并立即持久化与重算。"""
+        new_ids: list[int] = []
+        for raw in new_data_list:
+            try:
+                new_ids.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        if not new_ids:
+            return
+
+        self._apply_visible_priority_order(new_ids)
+        self._priority_visible_ids = list(new_ids)
+
+        card_by_id = {c.avatar_id: c for c in self._priority_cards}
+        reordered_cards = [card_by_id[aid] for aid in new_ids if aid in card_by_id]
+        self._priority_cards = reordered_cards
+        total = len(reordered_cards)
+        for idx, card in enumerate(reordered_cards):
+            card.update_position(idx + 1, total)
+
+        self._refresh_priority_summary_strip()
+        self._sync_target_table_rank_badges()
+        self.recalculate_from_snapshot()
+
+    def _move_priority_agent(self, avatar_id: int, action: str) -> None:
+        """通过置顶 / 上移 / 下移按钮调整代理人顺位，并立即保存与重算。"""
+        base_ids = (
+            list(self._priority_visible_ids)
+            if self._priority_visible_ids
+            else [t.avatar_id for t in self._state.ordered_enabled_targets()]
+        )
+        if avatar_id not in base_ids:
+            return
+        idx = base_ids.index(avatar_id)
+        if action == 'top':
+            if idx == 0:
+                return
+            base_ids.pop(idx)
+            base_ids.insert(0, avatar_id)
+        elif action == 'up':
+            if idx <= 0:
+                return
+            base_ids[idx - 1], base_ids[idx] = base_ids[idx], base_ids[idx - 1]
+        elif action == 'down':
+            if idx >= len(base_ids) - 1:
+                return
+            base_ids[idx + 1], base_ids[idx] = base_ids[idx], base_ids[idx + 1]
+        else:
+            return
+
+        self._apply_visible_priority_order(base_ids)
+        self._refresh_priority_workbench(preserve_scroll=True)
+        self._sync_target_table_rank_badges()
+        self.recalculate_from_snapshot()
+
+    def _on_reset_priority_order(self) -> None:
+        default_ids = [t.avatar_id for t in self._state.targets]
+        self._state.reset_priority_order(default_ids)
+        self._get_store().save(self.ctx.current_instance_idx, self._state)
+        self._refresh_active_target_view(preserve_scroll=False)
+        self.recalculate_from_snapshot()
+        self._notify_success('已重置为默认培养顺位。')
+
+    def _on_toggle_priority_workbench(self) -> None:
+        if self._is_priority_workbench_active():
+            self._on_exit_priority_workbench()
+        else:
+            self._on_target_filter_clicked('enabled')
+
+    def _on_exit_priority_workbench(self) -> None:
+        target_key = self._last_non_priority_filter if self._last_non_priority_filter != 'enabled' else 'owned'
+        self._on_target_filter_clicked(target_key)
+
+    def _on_edit_target_by_avatar_id(self, avatar_id: int) -> None:
+        for idx, target in enumerate(self._state.targets):
+            if target.avatar_id == avatar_id:
+                self._on_edit_target(idx)
+                return
+
+    def _refresh_active_target_view(self, *, preserve_scroll: bool = True) -> None:
+        in_workbench = self._is_priority_workbench_active()
+        self.target_view_stack.setCurrentIndex(1 if in_workbench else 0)
+        if in_workbench:
+            self._refresh_priority_workbench(preserve_scroll=preserve_scroll)
+        else:
+            self._refresh_target_table(preserve_scroll=preserve_scroll)
+            self._refresh_priority_summary_strip()
+
+    def _on_target_search_changed(self, _text: str = '') -> None:
+        self._refresh_active_target_view(preserve_scroll=False)
+
     # ─── 快捷勾选、视图筛选与目标配置 ─────────────────────────
 
     def _on_target_filter_clicked(self, key: str) -> None:
+        if key != 'enabled':
+            self._last_non_priority_filter = key
         self._target_filter_key = key
         for k, pill in self.target_filter_pills.items():
             pill.setChecked(k == key)
-        self._refresh_target_table(preserve_scroll=False)
+        self._refresh_active_target_view(preserve_scroll=False)
 
     def _on_plan_filter_clicked(self, key: str) -> None:
         self._plan_filter_key = key
@@ -1287,11 +1992,15 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             elif mode == 'snapshot_selected':
                 target.enabled = unlocked and target.avatar_id in sel_set
 
+        self._state.ensure_priority_order()
         self._get_store().save(self.ctx.current_instance_idx, self._state)
 
         table_scroll, outer_scroll = self._capture_scroll_state()
-        if self._target_filter_key == 'enabled':
+        if self._is_priority_workbench_active():
+            self._refresh_priority_workbench(preserve_scroll=False)
+        elif self._target_filter_key == 'enabled':
             self._refresh_target_table(preserve_scroll=True)
+            self._refresh_priority_summary_strip()
         else:
             for tidx, handle in self._target_row_handles.items():
                 if 0 <= tidx < len(self._state.targets):
@@ -1300,10 +2009,13 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                     handle.checkbox.setChecked(enabled)
                     handle.checkbox.blockSignals(False)
                     handle.apply_muted(not enabled)
+            self._sync_target_table_rank_badges()
             self._update_target_counters_and_pills()
+            self._refresh_priority_summary_strip()
 
         self.recalculate_from_snapshot()
-        self._restore_scroll_state(table_scroll, outer_scroll)
+        if not self._is_priority_workbench_active():
+            self._restore_scroll_state(table_scroll, outer_scroll)
 
     def _batch_import_avatars(self, mode: str) -> None:
         """兼容接口：同步快照全部代理人后按对应条件执行快捷勾选。"""
@@ -1327,7 +2039,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._notify_warning('当前没有已勾选的代理人。')
             return
         self._get_store().save(self.ctx.current_instance_idx, self._state)
-        self._refresh_target_table(preserve_scroll=True)
+        self._refresh_active_target_view(preserve_scroll=True)
         self.recalculate_from_snapshot()
         self._notify_success(f'已将预设应用于 {affected} 位已勾选的代理人。')
 
@@ -1348,8 +2060,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         if dlg.exec():
             self._state.targets[target_idx] = dlg.build_target()
+            self._state.ensure_priority_order()
             self._get_store().save(self.ctx.current_instance_idx, self._state)
-            self._refresh_target_table(preserve_scroll=True)
+            self._refresh_active_target_view(preserve_scroll=True)
             self.recalculate_from_snapshot()
 
     def _on_toggle_target_enabled(self, target_idx: int, checked: bool) -> None:
@@ -1358,19 +2071,26 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         table_scroll, outer_scroll = self._capture_scroll_state()
 
         self._state.targets[target_idx].enabled = checked
+        self._state.ensure_priority_order()
         self._get_store().save(self.ctx.current_instance_idx, self._state)
 
         # 仅当当前筛选视图为「已勾选」且取消勾选时该行才会被隐藏，其余场景原地刷新绝不重建表格
-        if self._target_filter_key == 'enabled' and not checked:
+        if self._is_priority_workbench_active():
+            self._refresh_priority_workbench(preserve_scroll=True)
+        elif self._target_filter_key == 'enabled' and not checked:
             self._refresh_target_table(preserve_scroll=True)
+            self._refresh_priority_summary_strip()
         else:
             handle = self._target_row_handles.get(target_idx)
             if handle is not None:
                 handle.apply_muted(not checked)
+            self._sync_target_table_rank_badges()
             self._update_target_counters_and_pills()
+            self._refresh_priority_summary_strip()
 
         self.recalculate_from_snapshot()
-        self._restore_scroll_state(table_scroll, outer_scroll)
+        if not self._is_priority_workbench_active():
+            self._restore_scroll_state(table_scroll, outer_scroll)
 
     # ─── Tab 1 表格渲染与计数统计 ─────────────────────────────
 
@@ -1533,6 +2253,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         self._update_target_counters_and_pills()
 
+        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
+        rank_map = self._enabled_rank_map() if is_sequential else {}
+
         self._target_row_handles.clear()
         self.target_table.setUpdatesEnabled(False)
         try:
@@ -1582,6 +2305,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                     fulfilled=fulfilled,
                     muted=muted,
                     tooltip=boss_tip,
+                    rank_order=(rank_map.get(target.avatar_id) if (is_sequential and target.enabled) else None),
                 )
                 self.target_table.setCellWidget(r, 1, agent_cell)
 
@@ -1752,16 +2476,74 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self.render_summary(PlanCalculationSummary())
             return
         self._save_strategy_config()
+        self._state.ensure_priority_order()
+        ordered_targets = self._state.ordered_enabled_targets()
         opts = self._config.to_planner_options() if self._config else PlannerOptions()
         registry = MaterialDungeonRegistry(custom_override_file=self._get_store().custom_material_map_file)
         summary = plan_from_snapshot(
             snapshot=self._snapshot,
-            targets=self._state.targets,
+            targets=ordered_targets,
             options=opts,
             strip_mindscape_bonus=self._state.strip_mindscape_bonus,
             registry=registry,
         )
         self.render_summary(summary)
+
+    def _is_onedragon_daily_reset_enabled(self, charge_cfg: Any = None) -> bool:
+        """只读检测 OneDragon 体力计划是否开启了「每日重置」。"""
+        cfg = charge_cfg
+        if cfg is None:
+            try:
+                cfg = self.ctx.run_context.get_config(
+                    app_id='charge_plan',
+                    instance_idx=self.ctx.current_instance_idx,
+                    group_id=DEFAULT_GROUP_ID,
+                )
+            except (AttributeError, KeyError, RuntimeError, ValueError):
+                return False
+        return bool(getattr(cfg, 'daily_reset_plan_times', False))
+
+    def _refresh_notice_banner(self, *, charge_cfg: Any = None) -> None:
+        summary = self._last_summary or PlanCalculationSummary()
+        notice_lines: list[str] = []
+        if summary.special_materials:
+            sp_txt = '、'.join(f'{m.name} ×{m.lack}' for m in summary.special_materials)
+            notice_lines.append(f'非副本特殊材料缺口：{sp_txt}（需通过活动、商店或丽都城募获取）')
+        if summary.unmapped_materials:
+            un_txt = '、'.join(f'{m.name} ×{m.lack}' for m in summary.unmapped_materials)
+            notice_lines.append(
+                f'暂未映射副本的新版本材料：{un_txt}（当前 OneDragon 副本库尚未收录，已自动跳过写入；可在 custom_material_map.json 补充）'
+            )
+        filtered_warns = [
+            w
+            for w in summary.warnings
+            if not (summary.unmapped_materials and w.startswith('未映射材料：'))
+        ]
+        if filtered_warns:
+            shown_warns = filtered_warns[:3]
+            if len(filtered_warns) > 3:
+                shown_warns.append(f'另有 {len(filtered_warns) - 3} 条提示，请检查未采集核心映射的代理人。')
+            notice_lines.extend(shown_warns)
+
+        cp_cnt = len(summary.charge_plan_entries)
+        if cp_cnt > CHARGE_PLAN_SOFT_LIMIT:
+            if summary.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT:
+                notice_lines.append(
+                    f'当前体力计划共生成 {cp_cnt} 条（超过 {CHARGE_PLAN_SOFT_LIMIT} 条），写入后 OneDragon 体力计划页卡片较多。'
+                    '可在「核算与写入设置」中切换「丁尼与经验全局沉底」，或暂取消勾选靠后代理人分批推进（取消勾选不会丢失已排顺位）。'
+                )
+            else:
+                notice_lines.append(
+                    f'当前体力计划共生成 {cp_cnt} 条（超过 {CHARGE_PLAN_SOFT_LIMIT} 条），写入后 OneDragon 体力计划页卡片较多，建议按需分批勾选代理人。'
+                )
+
+        self._daily_reset_warning_active = cp_cnt > 0 and self._is_onedragon_daily_reset_enabled(charge_cfg)
+        if self._daily_reset_warning_active:
+            notice_lines.append(
+                '检测到 OneDragon「体力计划」已开启「每日重置」，跨日多角色计划可能于次日清零已运行次数并重复执行首项，建议前往体力计划页关闭该选项。'
+            )
+
+        self.notice_banner.set_lines(notice_lines)
 
     def render_summary(self, summary: PlanCalculationSummary) -> None:
         self._last_summary = summary
@@ -1802,32 +2584,98 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.write_plan_btn.setEnabled(can_write)
         self.plan_write_mirror_btn.setEnabled(can_write)
 
-        # 刷新核算提示横幅
-        notice_lines: list[str] = []
-        if summary.special_materials:
-            sp_txt = '、'.join(f'{m.name} ×{m.lack}' for m in summary.special_materials)
-            notice_lines.append(f'非副本特殊材料缺口：{sp_txt}（需通过活动、商店或丽都城募获取）')
-        if summary.unmapped_materials:
-            un_txt = '、'.join(f'{m.name} ×{m.lack}' for m in summary.unmapped_materials)
-            notice_lines.append(
-                f'暂未映射副本的新版本材料：{un_txt}（当前 OneDragon 副本库尚未收录，已自动跳过写入；可在 custom_material_map.json 补充）'
-            )
-        filtered_warns = [
-            w
-            for w in summary.warnings
-            if not (summary.unmapped_materials and w.startswith('未映射材料：'))
-        ]
-        if filtered_warns:
-            shown_warns = filtered_warns[:3]
-            if len(filtered_warns) > 3:
-                shown_warns.append(f'另有 {len(filtered_warns) - 3} 条提示，请检查未采集核心映射的代理人。')
-            notice_lines.extend(shown_warns)
-
-        self.notice_banner.set_lines(notice_lines)
-
+        self._refresh_notice_banner()
         self._render_plan_table()
         self._refresh_plan_meta()
         self._render_material_table()
+
+    def _build_stage_header_widget(
+        self,
+        stage_key: str,
+        stage_info: AgentPlanStage | None,
+        stage_rows: list[_AggregatedDungeon],
+        summary: PlanCalculationSummary,
+    ) -> PlanStageHeaderWidget:
+        daily = max(1, self._config.daily_stamina if self._config else 240)
+
+        if stage_key == DEFERRED_STAGE_KEY or stage_info is None:
+            stamina = sum(r.total_stamina for r in stage_rows)
+            days = round(stamina / daily, 1)
+            title = (stage_rows[0].stage_label if stage_rows else '') or '全局沉底 · 通用资源'
+            return PlanStageHeaderWidget(
+                lead_badge='全局沉底',
+                lead_tone='amber',
+                title=title,
+                subtitle='全部顺位代理人硬材料完成后统一刷取',
+                metrics_text=f'本段 {stamina:,} 电量 · 约 {days} 天 · 全部累计 {summary.estimated_days} 天',
+                accent_tone='amber',
+            )
+
+        av_map = {a.avatar_id: a for a in (self._snapshot.avatars if self._snapshot else [])}
+        target_map = {t.avatar_id: t for t in self._state.targets}
+        av = av_map.get(stage_info.avatar_id)
+        target = target_map.get(stage_info.avatar_id)
+        weapon_catalog = self._snapshot.weapon_catalog if self._snapshot else {}
+        policy = self._current_weapon_policy()
+        resolved_wp = (
+            resolve_effective_weapon(av, target, weapon_catalog=weapon_catalog, weapon_policy=policy)
+            if (av is not None and target is not None)
+            else None
+        )
+        subtitle = self._describe_agent_brief(target, av, resolved_wp) if target is not None else ''
+
+        common_priority = self._current_common_resource_priority()
+        inc_denny = self.inc_denny_cb.isChecked()
+        inc_agent_exp = self.inc_agent_exp_cb.isChecked()
+        inc_weapon_exp = self.inc_weapon_exp_cb.isChecked()
+
+        status_text = ''
+        status_tone = 'muted'
+        if common_priority == CommonResourcePriority.DENNY_GLOBAL_LAST and inc_denny:
+            if stage_info.deferred_denny_lack > 0:
+                status_text = f'另需 {_format_denny_short(stage_info.deferred_denny_lack)} 丁尼（已沉底）'
+                status_tone = 'amber'
+            else:
+                status_text = '库存丁尼可直接满足'
+                status_tone = 'green'
+        elif common_priority == CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST:
+            deferred_parts: list[str] = []
+            if inc_denny and stage_info.deferred_denny_lack > 0:
+                deferred_parts.append(f'丁尼 {_format_denny_short(stage_info.deferred_denny_lack)}')
+            if inc_agent_exp and stage_info.deferred_agent_exp_lack > 0:
+                deferred_parts.append(f'代理人经验 {_format_exp_short(stage_info.deferred_agent_exp_lack)}')
+            if inc_weapon_exp and stage_info.deferred_weapon_exp_lack > 0:
+                deferred_parts.append(f'音擎经验 {_format_exp_short(stage_info.deferred_weapon_exp_lack)}')
+            if deferred_parts:
+                status_text = f'另需 {"、".join(deferred_parts)}（已沉底）'
+                status_tone = 'amber'
+            elif inc_denny or inc_agent_exp or inc_weapon_exp:
+                status_text = '库存丁尼与经验可直接满足'
+                status_tone = 'green'
+
+        if not stage_rows and stage_info.hard_material_fulfilled:
+            metrics_text = f'硬材料已齐 · 累计第 {stage_info.cumulative_days} 天'
+            accent_tone = 'green'
+        elif stage_info.total_stamina > 0:
+            metrics_text = (
+                f'本段 {stage_info.total_stamina:,} 电量 · 约 {stage_info.estimated_days} 天'
+                f' · 累计第 {stage_info.cumulative_days} 天'
+            )
+            accent_tone = 'blue'
+        else:
+            metrics_text = f'仅每周免费周本 · 累计第 {stage_info.cumulative_days} 天'
+            accent_tone = 'cyan'
+
+        return PlanStageHeaderWidget(
+            lead_badge=f'#{stage_info.order}',
+            lead_tone='blue' if stage_info.order == 1 else 'cyan',
+            title=stage_info.avatar_name or f'代理人#{stage_info.avatar_id}',
+            subtitle=subtitle,
+            status_text=status_text,
+            status_tone=status_tone,
+            metrics_text=metrics_text,
+            accent_tone=accent_tone,
+        )
 
     def _render_plan_table(self) -> None:
         summary = self._last_summary or PlanCalculationSummary()
@@ -1848,14 +2696,71 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             if self._plan_filter_key == 'all' or row.target_plan == self._plan_filter_key
         ]
 
+        render_rows: list[tuple[str, Any]] = []
+        if summary.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT:
+            stage_map = {st.stage_key: st for st in summary.agent_stages}
+            rows_by_stage: dict[str, list[_AggregatedDungeon]] = {}
+            stage_order_keys: list[str] = []
+            for row in visible:
+                if row.stage_key not in rows_by_stage:
+                    rows_by_stage[row.stage_key] = []
+                    stage_order_keys.append(row.stage_key)
+                rows_by_stage[row.stage_key].append(row)
+
+            ordered_display_keys: list[str] = []
+            if self._plan_filter_key == 'all':
+                seen_keys: set[str] = set()
+                for st in summary.agent_stages:
+                    has_rows = st.stage_key in rows_by_stage
+                    has_deferred_only = (
+                        not st.already_fulfilled
+                        and (
+                            st.deferred_denny_lack > 0
+                            or st.deferred_agent_exp_lack > 0
+                            or st.deferred_weapon_exp_lack > 0
+                        )
+                    )
+                    if has_rows or has_deferred_only:
+                        ordered_display_keys.append(st.stage_key)
+                        seen_keys.add(st.stage_key)
+                for skey in stage_order_keys:
+                    if skey not in seen_keys:
+                        ordered_display_keys.append(skey)
+                        seen_keys.add(skey)
+            else:
+                # 切换「体力计划 / 恶名狩猎」胶囊时仅展示含可见子项的分组头
+                ordered_display_keys = list(stage_order_keys)
+
+            for skey in ordered_display_keys:
+                srows = rows_by_stage.get(skey, [])
+                header_widget = self._build_stage_header_widget(
+                    stage_key=skey,
+                    stage_info=stage_map.get(skey),
+                    stage_rows=srows,
+                    summary=summary,
+                )
+                render_rows.append(('header', header_widget))
+                for row in srows:
+                    render_rows.append(('data', row))
+        else:
+            render_rows = [('data', row) for row in visible]
+
         self.plan_table.setUpdatesEnabled(False)
         try:
+            self.plan_table.clearSpans()
             self.plan_table.clearContents()
             self.plan_table.setRowCount(0)
-            self.plan_table.setRowCount(len(visible))
+            self.plan_table.setRowCount(len(render_rows))
 
             right_align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-            for r, row in enumerate(visible):
+            for r, (kind, payload) in enumerate(render_rows):
+                if kind == 'header':
+                    self.plan_table.setSpan(r, 0, 1, 5)
+                    self.plan_table.setCellWidget(r, 0, payload)
+                    self.plan_table.setRowHeight(r, 40)
+                    continue
+
+                row: _AggregatedDungeon = payload
                 # Col 0: 目标计划彩色徽章
                 if row.is_deep_pursuit:
                     plan_lbl, plan_tone = '深度追猎', 'amber'
@@ -1988,6 +2893,24 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
     # ─── 写入一条龙计划 ───────────────────────────────────────
 
+    def _confirm_overwrite_running_plans(self, charge_runs: int, hunt_runs: int) -> bool:
+        """旧托管计划已有已运行进度且未更新快照时，弹出二次确认防止误清零进度。"""
+        parts: list[str] = []
+        if charge_runs > 0:
+            parts.append(f'体力计划已执行 {charge_runs} 场')
+        if hunt_runs > 0:
+            parts.append(f'恶名狩猎已执行 {hunt_runs} 场')
+        progress_desc = '、'.join(parts)
+        content = (
+            f'检测到现有托管计划已有运行进度（{progress_desc}），且尚未重新导入最新游戏快照。'
+            '继续覆盖写入会将已运行次数重置为 0，可能导致重复刷取。'
+            '建议先在浏览器重新采集并导入快照后再写入；是否仍要继续覆盖写入？'
+        )
+        box = MessageBox('确认覆盖写入计划', content, self.window())
+        box.yesButton.setText('确认覆盖写入')
+        box.cancelButton.setText('取消')
+        return bool(box.exec())
+
     def _on_write_plans_clicked(self) -> None:
         if self._last_summary is None:
             return
@@ -2009,6 +2932,40 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             if cfg and cfg.write_mode in (m.value for m in PlanWriteMode)
             else PlanWriteMode.MANAGED_REPLACE
         )
+
+        # 写入前防呆检查：快照未更新且旧托管计划已有已运行场次时弹出二次确认
+        snap_ts = (self._snapshot.exported_at if self._snapshot is not None else '') or self._state.last_sync_at
+        is_same_snapshot = bool(
+            self._state.last_written_snapshot_at
+            and snap_ts
+            and self._state.last_written_snapshot_at == snap_ts
+        )
+        if is_same_snapshot and write_mode != PlanWriteMode.APPEND:
+            managed_charge_set = set(self._state.managed_charge_plan_ids)
+            managed_hunt_set = set(self._state.managed_notorious_hunt_ids)
+            if write_mode == PlanWriteMode.OVERWRITE_ALL:
+                charge_runs = sum(
+                    max(0, int(getattr(p, 'run_times', 0)))
+                    for p in getattr(charge_cfg, 'plan_list', []) or []
+                )
+                hunt_runs = sum(
+                    max(0, int(getattr(p, 'run_times', 0)))
+                    for p in getattr(hunt_cfg, 'plan_list', []) or []
+                )
+            else:
+                charge_runs = sum(
+                    max(0, int(getattr(p, 'run_times', 0)))
+                    for p in getattr(charge_cfg, 'plan_list', []) or []
+                    if getattr(p, 'plan_id', None) and p.plan_id in managed_charge_set
+                )
+                hunt_runs = sum(
+                    max(0, int(getattr(p, 'run_times', 0)))
+                    for p in getattr(hunt_cfg, 'plan_list', []) or []
+                    if getattr(p, 'plan_id', None) and p.plan_id in managed_hunt_set
+                )
+            if (charge_runs + hunt_runs) > 0 and not self._confirm_overwrite_running_plans(charge_runs, hunt_runs):
+                return
+
         sync_opts = PlanSyncOptions(
             write_mode=write_mode,
             predefined_team_idx=cfg.predefined_team_idx if cfg else -1,
@@ -2026,7 +2983,12 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         self._state.managed_charge_plan_ids = res.new_managed_charge_plan_ids
         self._state.managed_notorious_hunt_ids = res.new_managed_notorious_hunt_ids
+        if snap_ts:
+            self._state.last_written_snapshot_at = snap_ts
         self._get_store().save(idx, self._state)
+
+        daily_reset_enabled = self._is_onedragon_daily_reset_enabled(charge_cfg)
+        self._refresh_notice_banner(charge_cfg=charge_cfg)
 
         msg = (
             f'写入完成：体力计划写入 {res.charge_plan_written} 条（替换旧托管 {res.charge_plan_removed} 条），'
@@ -2035,6 +2997,10 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         if res.skipped_invalid:
             msg += f'（已跳过 {len(res.skipped_invalid)} 条未收录关卡）'
+        if daily_reset_enabled:
+            msg += ' 提示：检测到体力计划已开启「每日重置」，跨日多角色任务建议关闭该选项以免次日进度归零。'
+
+        if res.skipped_invalid or daily_reset_enabled:
             self._notify_warning(msg)
         else:
             self._notify_success(msg)

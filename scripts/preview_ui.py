@@ -199,12 +199,19 @@ def main() -> int:
         default='light',
         help='预览主题（light / dark）',
     )
-    parser.add_argument('--screenshot', type=str, default='', help='无头渲染 4 个分页截图至指定目录后退出')
+    parser.add_argument(
+        '--schedule',
+        choices=('aggregate', 'sequential'),
+        default='aggregate',
+        help='排程策略（aggregate=合并总算 / sequential=按代理人顺位）',
+    )
+    parser.add_argument('--screenshot', type=str, default='', help='无头渲染各分页截图至指定目录后退出')
     args = parser.parse_args()
 
     from PySide6.QtWidgets import QApplication, QMainWindow
     from qfluentwidgets import Theme, setTheme
 
+    from cultivate_planner.core.models import PlanScheduleMode
     from cultivate_planner.ui.planner_interface import CultivatePlannerInterface
 
     app = QApplication(sys.argv)
@@ -215,7 +222,7 @@ def main() -> int:
     ctx = build_fake_ctx(work_dir)
 
     win = QMainWindow()
-    win.setWindowTitle(f'养成材料规划 - 独立预览 ({args.theme})')
+    win.setWindowTitle(f'养成材料规划 - 独立预览 ({args.theme} / {args.schedule})')
     win.setStyleSheet(
         'QMainWindow { background-color: #202020; }'
         if is_dark
@@ -233,14 +240,23 @@ def main() -> int:
             print(f'未找到实机快照文件：{live_file}', file=sys.stderr)
             return 1
         snap = CultivateSnapshot.from_json_text(live_file.read_text(encoding='utf-8'))
-        # 独立截图时先清空旧持久化目标，避免叠加干扰
+        # 独立截图时先清空旧持久化目标与顺位，避免叠加干扰
         if args.screenshot:
             iface._state.targets.clear()
+            iface._state.priority_avatar_ids.clear()
         iface.import_snapshot(snap)
     elif args.demo:
         if args.screenshot:
             iface._state.targets.clear()
+            iface._state.priority_avatar_ids.clear()
         iface.import_snapshot(build_demo_snapshot())
+
+    target_sched = (
+        PlanScheduleMode.SEQUENTIAL_AGENT.value
+        if args.schedule == 'sequential'
+        else PlanScheduleMode.AGGREGATE.value
+    )
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, target_sched)
 
     win.show()
     app.processEvents()
@@ -271,6 +287,15 @@ def main() -> int:
             out_path = out_dir / f'{idx + 1}_{key}.png'
             pix.save(str(out_path))
             print(f'已导出截图：{out_path}')
+
+            if key == 'targets' and args.schedule == 'sequential':
+                iface._on_target_filter_clicked('enabled')
+                _flush(260)
+                pq_path = out_dir / '1b_priority_queue.png'
+                win.grab().save(str(pq_path))
+                print(f'已导出截图：{pq_path}')
+                iface._on_target_filter_clicked('owned')
+                _flush(120)
         return 0
 
     print(f'预览窗口已启动，写入的临时 YAML 位于：{work_dir / "config" / "01" / "one_dragon"}')

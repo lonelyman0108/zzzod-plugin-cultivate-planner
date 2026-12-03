@@ -45,7 +45,7 @@ class CultivatePlannerApp(ZApplication):
             return self.round_fail('尚未导入养成快照 JSON，请先在插件设置页粘贴或导入快照')
 
         state = store.load(self._instance_idx)
-        enabled_targets = [t for t in state.targets if t.enabled]
+        enabled_targets = state.ordered_enabled_targets()
         if not enabled_targets:
             return self.round_fail('尚未勾选启用的培养目标，请先在插件设置页勾选至少一位代理人')
 
@@ -96,6 +96,7 @@ class CultivatePlannerApp(ZApplication):
             )
             state.managed_charge_plan_ids = res.new_managed_charge_plan_ids
             state.managed_notorious_hunt_ids = res.new_managed_notorious_hunt_ids
+            state.last_written_snapshot_at = snapshot.exported_at
             store.save(self._instance_idx, state)
             return self.round_success(
                 status=(

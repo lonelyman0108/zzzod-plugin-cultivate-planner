@@ -573,3 +573,356 @@ def test_global_ui_copywriting_hygiene() -> None:
                     violations.append(f'{rel}:{lineno} [{reason}] {line.strip()}')
 
     assert violations == [], '发现违规文案：\n' + '\n'.join(violations)
+
+
+def _make_three_agent_shared_dungeon_snapshot(
+    *,
+    exported_at: str = '2026-12-03T10:00:00+08:00',
+    denny: int = 200_000,
+    agent_a_level: int = 40,
+    agent_b_core: int = 7,
+) -> CultivateSnapshot:
+    """构造 3 位代理人快照（A/B 同为火强攻共享副本，C 为冰异常，便于验证顺位与防误合并）。"""
+    return CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'exported_at': exported_at,
+            'server': 'cn',
+            'role': {'uid': '***0001', 'region': 'prod_gf_cn', 'nickname': '顺位测试', 'level': 60},
+            'selected_avatar_ids': [1041, 1101, 1091],
+            'avatars': [
+                {
+                    'avatar_id': 1041,
+                    'name': '「11号」',
+                    'rarity': 'S',
+                    'element_type': 201,
+                    'profession': 1,
+                    'unlocked': True,
+                    'level': agent_a_level,
+                    'promotes': 4 if agent_a_level <= 40 else 5,
+                    'rank': 0,
+                    'skills': {0: 5, 1: 5, 2: 5, 3: 5, 6: 5, 5: 2},
+                },
+                {
+                    'avatar_id': 1101,
+                    'name': '伊芙琳',
+                    'rarity': 'S',
+                    'element_type': 201,
+                    'profession': 1,
+                    'unlocked': True,
+                    'level': 40,
+                    'promotes': 4,
+                    'rank': 0,
+                    'skills': {0: 5, 1: 5, 2: 5, 3: 5, 6: 5, 5: agent_b_core},
+                },
+                {
+                    'avatar_id': 1091,
+                    'name': '星见雅',
+                    'rarity': 'S',
+                    'element_type': 202,
+                    'profession': 3,
+                    'unlocked': True,
+                    'level': 50,
+                    'promotes': 5,
+                    'rank': 0,
+                    'skills': {0: 9, 1: 9, 2: 9, 3: 9, 6: 9, 5: 4},
+                },
+            ],
+            'weapons': [],
+            'inventory': {'10': denny, '300003': 30},
+            'inventory_by_name': {'丁尼': denny, '资深调查员记录': 30},
+            'avatar_materials': {
+                '1041': {'expert_name': '高维数据：拟造核心', 'weekly_name': '浊纹晶质'},
+                '1101': {'expert_name': '高维数据：拟造核心', 'weekly_name': '塑炼遗蜕'},
+                '1091': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '腥风之握'},
+            },
+        }
+    )
+
+
+def test_sequential_schedule_sync_and_priority_workbench_reorder_persistence(tmp_path: Path, monkeypatch) -> None:
+    """校验排程策略 Tab1/Tab4 双向同步、顺位工作台置顶/上下移/拖拽回调、取消勾选恢复原顺位与重导快照保序。"""
+    from cultivate_planner.core.models import PlanScheduleMode
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot()
+    iface.import_snapshot(snap)
+    app.processEvents()
+
+    # 默认合并总算模式：顺位摘要条隐藏、通用资源沉底置灰、「已勾选」仍停留在表格视图
+    assert iface._current_schedule_mode() == PlanScheduleMode.AGGREGATE
+    assert iface.priority_summary_strip.isHidden()
+    assert not iface.common_priority_combo.isEnabled()
+    iface._on_target_filter_clicked('enabled')
+    app.processEvents()
+    assert iface.target_view_stack.currentIndex() == 0
+
+    # 切回「已拥有」，在 Tab 1 切换为「按代理人顺位」，校验 Tab 4 双向同步
+    iface._on_target_filter_clicked('owned')
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+    assert iface.schedule_mode_combo.currentData() == PlanScheduleMode.SEQUENTIAL_AGENT.value
+    assert configs[const.APP_ID].schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT.value
+    assert iface.common_priority_combo.isEnabled()
+    assert not iface.priority_summary_strip.isHidden()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [1041, 1101, 1091]
+
+    # Tab 4 切回合并再切回顺位，校验反向同步
+    iface._set_combo_by_data(iface.schedule_mode_combo, PlanScheduleMode.AGGREGATE.value)
+    app.processEvents()
+    assert iface.schedule_mode_quick_combo.currentData() == PlanScheduleMode.AGGREGATE.value
+    assert iface.priority_summary_strip.isHidden()
+    iface._set_combo_by_data(iface.schedule_mode_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+    assert iface.schedule_mode_quick_combo.currentData() == PlanScheduleMode.SEQUENTIAL_AGENT.value
+
+    # 点击「调整顺位」切入顺位工作台（DraggableList）
+    iface.priority_summary_strip.adjust_btn.click()
+    app.processEvents()
+    assert iface.target_view_stack.currentIndex() == 1
+    assert len(iface._priority_cards) == 3
+    assert [c.avatar_id for c in iface._priority_cards] == [1041, 1101, 1091]
+
+    # 1) 置顶第 3 位（1091） -> [1091, 1041, 1101]
+    iface._priority_cards[2].top_btn.click()
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [1091, 1041, 1101]
+    assert [c.avatar_id for c in iface._priority_cards] == [1091, 1041, 1101]
+
+    # 2) 下移第 1 位（1091） -> [1041, 1091, 1101]
+    iface._priority_cards[0].down_btn.click()
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [1041, 1091, 1101]
+
+    # 3) 上移第 3 位（1101） -> [1041, 1101, 1091]
+    iface._priority_cards[2].up_btn.click()
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [1041, 1101, 1091]
+
+    # 4) 模拟 DraggableList 拖拽：将第 3 位（1091）拖至首位 -> [1091, 1041, 1101]
+    assert iface.priority_drag_list is not None
+    iface.priority_drag_list._swap_items(2, 0)
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [1091, 1041, 1101]
+    assert [c.avatar_id for c in iface._priority_cards] == [1091, 1041, 1101]
+    assert [c.rank_badge.text() for c in iface._priority_cards] == ['#1', '#2', '#3']
+
+    # 5) 取消勾选排第 2 位的 1041，再重新勾选，必须恢复原顺位 #2
+    iface.exit_priority_btn.click()
+    app.processEvents()
+    assert iface.target_view_stack.currentIndex() == 0
+    idx_1041 = next(i for i, t in enumerate(iface._state.targets) if t.avatar_id == 1041)
+    iface._on_toggle_target_enabled(idx_1041, False)
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [1091, 1101]
+
+    iface._on_toggle_target_enabled(idx_1041, True)
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [1091, 1041, 1101]
+
+    # 6) 重新导入更新练度的新快照 + 重新切入页面（on_interface_shown），已排顺位不得被打乱
+    snap2 = _make_three_agent_shared_dungeon_snapshot(
+        exported_at='2026-12-04T10:00:00+08:00',
+        agent_a_level=55,
+    )
+    iface.import_snapshot(snap2)
+    iface.on_interface_shown()
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [1091, 1041, 1101]
+
+    # 7) 重置默认顺位
+    iface._on_target_filter_clicked('enabled')
+    app.processEvents()
+    iface.reset_priority_btn.click()
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == [t.avatar_id for t in iface._state.targets]
+
+    iface.close()
+    app.processEvents()
+
+
+def test_plan_table_sequential_stage_headers_no_cross_agent_merge_and_filter_hides_empty(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """校验顺位模式下 Tab 2 分组头跨列渲染、同名副本不跨角色误合并、丁尼沉底提示与筛选隐藏空分组头。"""
+    from cultivate_planner.core.models import PlanScheduleMode
+    from cultivate_planner.ui.planner_interface import aggregate_plan_entries
+    from cultivate_planner.ui.styles import PlanStageHeaderWidget
+
+    app, iface, _configs = _build_headless_interface(tmp_path, monkeypatch)
+    # 1041(火强攻，需周本) 与 1101(火强攻，核心已 F 无周本) 共享升温测试 / 强攻演练 / 拟造核心
+    snap = _make_three_agent_shared_dungeon_snapshot(denny=100_000, agent_b_core=7)
+    iface.import_snapshot(snap)
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+
+    summary = iface._last_summary
+    assert summary is not None
+    assert summary.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT
+
+    # 聚合结果中，1041 与 1101 的「升温测试」必须各自保留一条（绝不跨角色误合并）
+    agg = aggregate_plan_entries(summary)
+    fire_chip_rows = [r for r in agg if r.mission_name == '升温测试']
+    assert len(fire_chip_rows) == 2
+    assert {r.stage_key for r in fire_chip_rows} == {'agent:1041', 'agent:1101'}
+    assert any(r.stage_key == 'deferred_common' and r.mission_name == '赏金专项' for r in agg)
+
+    # Tab 2 应包含 3 位代理人 + 全局沉底共 4 个跨列分组头
+    headers: list[PlanStageHeaderWidget] = []
+    for r in range(iface.plan_table.rowCount()):
+        w = iface.plan_table.cellWidget(r, 0)
+        if isinstance(w, PlanStageHeaderWidget):
+            assert iface.plan_table.columnSpan(r, 0) == 5
+            headers.append(w)
+    assert len(headers) == 4
+    assert headers[0].lead_badge.text() == '#1'
+    assert headers[0].status_badge is not None
+    assert '丁尼' in headers[0].status_badge.text() and '已沉底' in headers[0].status_badge.text()
+    assert headers[-1].lead_badge.text() == '全局沉底'
+
+    # 切换「恶名狩猎」筛选胶囊：1101 核心已 F 无周本缺口、全局沉底无周本，两者分组头均须自动隐藏
+    iface.plan_filter_pills['notorious_hunt'].click()
+    app.processEvents()
+    hunt_headers = [
+        iface.plan_table.cellWidget(r, 0)
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 0), PlanStageHeaderWidget)
+    ]
+    assert len(hunt_headers) == 2
+    assert [h.title_label.text() for h in hunt_headers] == ['「11号」', '星见雅']
+
+    # 切回合并总算：分组头与跨列全部清空，同类「升温测试」重新合并为单行
+    iface.plan_filter_pills['all'].click()
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.AGGREGATE.value)
+    app.processEvents()
+    agg_merged = aggregate_plan_entries(iface._last_summary)
+    assert len([r for r in agg_merged if r.mission_name == '升温测试']) == 1
+    assert iface.plan_table.rowCount() == len(agg_merged)
+    assert all(
+        not isinstance(iface.plan_table.cellWidget(r, 0), PlanStageHeaderWidget)
+        for r in range(iface.plan_table.rowCount())
+    )
+
+    iface.close()
+    app.processEvents()
+
+
+def test_sequential_over_30_charge_entries_shows_mild_notice(tmp_path: Path, monkeypatch) -> None:
+    """校验体力计划待写入条目超过 30 条时，横幅展示温和专业提示。"""
+    from cultivate_planner.core.models import PlanScheduleMode
+
+    app, iface, _configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_large_snapshot(owned_count=18, unowned_count=0)
+    iface.import_snapshot(snap)
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+
+    assert iface._last_summary is not None
+    assert len(iface._last_summary.charge_plan_entries) > 30
+    assert not iface.notice_banner.isHidden()
+    notice_txt = iface.notice_banner.body_label.text()
+    assert '30 条' in notice_txt
+    assert '丁尼与经验全局沉底' in notice_txt
+    assert '取消勾选不会丢失已排顺位' in notice_txt
+
+    iface.close()
+    app.processEvents()
+
+
+def test_deep_pursuit_three_state_combo_and_aggregate_fallback(tmp_path: Path, monkeypatch) -> None:
+    """校验深度追猎三态下拉框在顺位与合并模式间的选项联动及安全降级。"""
+    from cultivate_planner.core.models import DeepPursuitScope, PlanScheduleMode
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot(agent_b_core=2)
+    iface.import_snapshot(snap)
+
+    # 合并模式下仅提供「关闭 / 全部已勾选代理人」两项
+    agg_values = [iface.deep_pursuit_combo.itemData(i) for i in range(iface.deep_pursuit_combo.count())]
+    assert agg_values == [DeepPursuitScope.DISABLED.value, DeepPursuitScope.ALL_AGENTS.value]
+
+    # 切换至顺位模式后解锁三态，选择「仅首位待培养代理人」仅对 #1（1041）生成深度追猎条目
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+    seq_values = [iface.deep_pursuit_combo.itemData(i) for i in range(iface.deep_pursuit_combo.count())]
+    assert seq_values == [
+        DeepPursuitScope.DISABLED.value,
+        DeepPursuitScope.FIRST_AGENT.value,
+        DeepPursuitScope.ALL_AGENTS.value,
+    ]
+    iface._set_combo_by_data(iface.deep_pursuit_combo, DeepPursuitScope.FIRST_AGENT.value)
+    app.processEvents()
+    assert configs[const.APP_ID].deep_pursuit_scope == DeepPursuitScope.FIRST_AGENT.value
+    deep_entries = [
+        e for e in iface._last_summary.charge_plan_entries if e.category_name == '恶名狩猎'
+    ]
+    assert len(deep_entries) == 1
+    assert deep_entries[0].avatar_id == 1041
+
+    # 切回合并总算：自动安全降级为「关闭」，防止越权消耗电量
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.AGGREGATE.value)
+    app.processEvents()
+    assert iface.deep_pursuit_combo.currentData() == DeepPursuitScope.DISABLED.value
+    assert configs[const.APP_ID].deep_pursuit_scope == DeepPursuitScope.DISABLED.value
+    assert not any(e.category_name == '恶名狩猎' for e in iface._last_summary.charge_plan_entries)
+
+    iface.close()
+    app.processEvents()
+
+
+def test_write_plan_guardrails_overwrite_confirm_and_daily_reset_warning(tmp_path: Path, monkeypatch) -> None:
+    """校验未更新快照且旧托管条目已有运行进度时的二次确认防护，以及每日重置只读提醒。"""
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap1 = _make_three_agent_shared_dungeon_snapshot(exported_at='2026-12-03T10:00:00+08:00')
+    iface.import_snapshot(snap1)
+    app.processEvents()
+
+    confirm_calls: list[tuple[int, int]] = []
+    confirm_result = {'allow': False}
+
+    def _fake_confirm(charge_runs: int, hunt_runs: int) -> bool:
+        confirm_calls.append((charge_runs, hunt_runs))
+        return confirm_result['allow']
+
+    monkeypatch.setattr(iface, '_confirm_overwrite_running_plans', _fake_confirm)
+
+    # 1) 首次写入无历史进度，直接写入并记录 last_written_snapshot_at
+    iface._on_write_plans_clicked()
+    assert confirm_calls == []
+    assert iface._state.last_written_snapshot_at == '2026-12-03T10:00:00+08:00'
+    assert len(configs['charge_plan'].plan_list) > 0
+
+    # 2) 模拟 OneDragon 已跑 2 场体力计划与 1 场恶名狩猎，未更新快照直接再点写入 -> 弹窗拦截且取消不覆盖
+    configs['charge_plan'].plan_list[0].run_times = 2
+    configs['notorious_hunt'].plan_list[0].run_times = 1
+    iface._on_write_plans_clicked()
+    assert confirm_calls == [(2, 1)]
+    assert configs['charge_plan'].plan_list[0].run_times == 2
+    assert configs['notorious_hunt'].plan_list[0].run_times == 1
+
+    # 3) 用户确认覆盖写入 -> 正常替换并清零已运行次数
+    confirm_result['allow'] = True
+    iface._on_write_plans_clicked()
+    assert confirm_calls == [(2, 1), (2, 1)]
+    assert configs['charge_plan'].plan_list[0].run_times == 0
+
+    # 4) 重新导入新快照后，即便旧托管条目有运行进度也不再误拦截
+    configs['charge_plan'].plan_list[0].run_times = 3
+    snap2 = _make_three_agent_shared_dungeon_snapshot(exported_at='2026-12-04T10:00:00+08:00')
+    iface.import_snapshot(snap2)
+    confirm_calls.clear()
+    iface._on_write_plans_clicked()
+    assert confirm_calls == []
+    assert iface._state.last_written_snapshot_at == '2026-12-04T10:00:00+08:00'
+
+    # 5) OneDragon 开启「每日重置」时，横幅与写入提醒均应给出温和提示
+    warnings_caught: list[str] = []
+    monkeypatch.setattr(iface, '_notify_warning', lambda msg: warnings_caught.append(msg))
+    configs['charge_plan'].daily_reset_plan_times = True
+    iface.recalculate_from_snapshot()
+    assert '每日重置' in iface.notice_banner.body_label.text()
+    iface._on_write_plans_clicked()
+    assert any('每日重置' in w for w in warnings_caught)
+
+    iface.close()
+    app.processEvents()

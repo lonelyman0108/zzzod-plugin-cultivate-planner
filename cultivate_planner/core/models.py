@@ -82,6 +82,29 @@ class WeaponPlanPolicy(str, Enum):
     EQUIPPED_ONLY = 'equipped_only'                  # 始终跟随代理人当前装备音擎
 
 
+class PlanScheduleMode(str, Enum):
+    """多代理人培养排程策略。"""
+
+    AGGREGATE = 'aggregate'                # 合并总算：汇总全部需求后按副本优先级排程
+    SEQUENTIAL_AGENT = 'sequential_agent'  # 按代理人顺位逐个完成
+
+
+class CommonResourcePriority(str, Enum):
+    """按代理人顺位排程时的基础通用资源（丁尼、经验书）沉底策略。"""
+
+    DENNY_GLOBAL_LAST = 'denny_global_last'                  # 仅丁尼全局沉底（默认）
+    DENNY_AND_EXP_GLOBAL_LAST = 'denny_and_exp_global_last'  # 丁尼与经验书全局沉底
+    FOLLOW_AGENT = 'follow_agent'                            # 跟随代理人（角色内沉底）
+
+
+class DeepPursuitScope(str, Enum):
+    """恶名狩猎深度追猎（60 电量/场）适用范围。"""
+
+    DISABLED = 'disabled'        # 关闭（仅使用每周免费额度）
+    FIRST_AGENT = 'first_agent'  # 仅首位待培养代理人
+    ALL_AGENTS = 'all_agents'    # 全部已勾选代理人
+
+
 @dataclass
 class ResolvedWeaponState:
     """按音擎策略与仓库记录解析出的实际核算音擎状态（计算引擎与 UI 统一口径）。"""
@@ -233,6 +256,7 @@ class AvatarCalcResponse:
     need_get: list[MaterialItem] = field(default_factory=list)
     user_owns_materials: dict[int, int] = field(default_factory=dict)
     coin_id: int = 10
+    avatar_name: str = ''
 
 
 @dataclass
@@ -280,6 +304,30 @@ class DungeonFarmEntry:
     priority: int = 100
     shortfall_items: list[ShortfallBadgeItem] = field(default_factory=list)
     total_cards: int = 0
+    stage_order: int = 0
+    stage_key: str = ''
+    stage_label: str = ''
+    avatar_id: int | None = None
+    avatar_name: str = ''
+
+
+@dataclass
+class AgentPlanStage:
+    """按代理人顺位排程时的单个代理人阶段核算摘要。"""
+
+    order: int
+    stage_key: str
+    avatar_id: int
+    avatar_name: str = ''
+    total_stamina: int = 0
+    estimated_days: float = 0.0
+    cumulative_stamina: int = 0
+    cumulative_days: float = 0.0
+    deferred_denny_lack: int = 0        # 全局沉底模式下该顺位分摊的丁尼净缺口（单位：丁尼）
+    deferred_agent_exp_lack: int = 0    # 全局沉底模式下该顺位分摊的代理人经验净缺口（单位：EXP）
+    deferred_weapon_exp_lack: int = 0   # 全局沉底模式下该顺位分摊的音擎经验净缺口（单位：EXP）
+    already_fulfilled: bool = False
+    hard_material_fulfilled: bool = False
 
 
 @dataclass
@@ -288,13 +336,30 @@ class PlannerOptions:
 
     synthesis_mode: SynthesisMode = SynthesisMode.CONSERVATIVE_UP
     drop_rate_mode: DropRateMode = DropRateMode.EXPECTED
-    allow_deep_pursuit: bool = False  # 是否把超出免费 3 次的周本缺口写入体力计划深度追猎
-    weekly_free_hunt_quota: int = 3   # 本周免费恶名狩猎额度（用于估算溢出的深度追猎；写恶名狩猎计划时仍按总周本缺口）
+    allow_deep_pursuit: bool = False  # 向后兼容旧配置；显式提供 deep_pursuit_scope 时以其为准
+    weekly_free_hunt_quota: int = 3   # 本周全账号共享的免费恶名狩猎额度（跨全部首领共享扣减）
     include_denny: bool = True
     include_agent_exp: bool = True
     include_weapon_exp: bool = True
     daily_stamina: int = 240  # 每日自然体力（用于估算总需天数；含咖啡可在 UI 调为 300）
     weapon_policy: WeaponPlanPolicy = WeaponPlanPolicy.SIGNATURE_ONLY
+    schedule_mode: PlanScheduleMode = PlanScheduleMode.AGGREGATE
+    common_resource_priority: CommonResourcePriority = CommonResourcePriority.DENNY_GLOBAL_LAST
+    deep_pursuit_scope: DeepPursuitScope | None = None
+
+    def resolved_deep_pursuit_scope(self) -> DeepPursuitScope:
+        """解析生效的深度追猎范围（兼容旧布尔配置，并在合并总算模式下安全降级）。"""
+        if self.deep_pursuit_scope is not None:
+            scope = self.deep_pursuit_scope
+        else:
+            scope = (
+                DeepPursuitScope.ALL_AGENTS
+                if self.allow_deep_pursuit
+                else DeepPursuitScope.DISABLED
+            )
+        if self.schedule_mode == PlanScheduleMode.AGGREGATE and scope == DeepPursuitScope.FIRST_AGENT:
+            return DeepPursuitScope.DISABLED
+        return scope
 
 
 @dataclass
@@ -309,3 +374,5 @@ class PlanCalculationSummary:
     total_stamina: int = 0
     estimated_days: float = 0.0
     warnings: list[str] = field(default_factory=list)
+    agent_stages: list[AgentPlanStage] = field(default_factory=list)
+    schedule_mode: PlanScheduleMode = PlanScheduleMode.AGGREGATE

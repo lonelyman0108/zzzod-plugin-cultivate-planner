@@ -8,9 +8,12 @@ from cultivate_planner.core.calculator import (
 )
 from cultivate_planner.core.models import (
     AvatarCalcResponse,
+    CommonResourcePriority,
+    DeepPursuitScope,
     DropRateMode,
     MaterialItem,
     PlannerOptions,
+    PlanScheduleMode,
     SynthesisMode,
 )
 
@@ -254,4 +257,429 @@ def test_shortfall_items_and_total_cards_populated_across_categories() -> None:
     assert deep_item.name == '浊纹晶质'
     assert deep_item.lack == 4
     assert '7' in deep_item.unit and '3' in deep_item.unit
+
+
+def test_aggregate_multi_boss_shares_single_weekly_free_quota() -> None:
+    """合并总算模式下，多周本首领共享同一份每周免费额度，不再按首领重复扣减。"""
+    calc = CultivateCalculator()
+    resp = AvatarCalcResponse(
+        avatar_id=1091,
+        skill_consume=[
+            MaterialItem(item_id=110501, name='浊纹晶质', count=5),  # 魇缚者·叶释渊
+            MaterialItem(item_id=110502, name='腥风之握', count=6),  # 初生死路屠夫（排序靠前）
+        ],
+        user_owns_materials={},
+    )
+    summary = calc.aggregate_and_plan(
+        [resp],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.AGGREGATE,
+            allow_deep_pursuit=True,
+            weekly_free_hunt_quota=3,
+        ),
+    )
+    deep_entries = [e for e in summary.charge_plan_entries if e.category_name == '恶名狩猎']
+    assert [(e.mission_type_name, e.plan_times) for e in deep_entries] == [
+        ('初生死路屠夫', 3),  # 6 - 3 免费 = 3
+        ('魇缚者·叶释渊', 5),  # 免费额度已用尽，5 - 0 = 5
+    ]
+    assert sum(e.plan_times for e in deep_entries) == 8
+
+    # 跨首领部分扣减：首领 1 仅缺 2 次，剩余 1 次免费流转给首领 2
+    resp_partial = AvatarCalcResponse(
+        avatar_id=1091,
+        skill_consume=[
+            MaterialItem(item_id=110502, name='腥风之握', count=2),
+            MaterialItem(item_id=110501, name='浊纹晶质', count=5),
+        ],
+        user_owns_materials={},
+    )
+    partial_summary = calc.aggregate_and_plan(
+        [resp_partial],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.AGGREGATE,
+            deep_pursuit_scope=DeepPursuitScope.ALL_AGENTS,
+            weekly_free_hunt_quota=3,
+        ),
+    )
+    deep_partial = [e for e in partial_summary.charge_plan_entries if e.category_name == '恶名狩猎']
+    assert [(e.mission_type_name, e.plan_times) for e in deep_partial] == [('魇缚者·叶释渊', 4)]
+
+    # 合并总算模式下若误传 FIRST_AGENT，应安全降级为 DISABLED 不越权消耗体力
+    downgraded = calc.aggregate_and_plan(
+        [resp],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.AGGREGATE,
+            deep_pursuit_scope=DeepPursuitScope.FIRST_AGENT,
+            weekly_free_hunt_quota=3,
+        ),
+    )
+    assert [e for e in downgraded.charge_plan_entries if e.category_name == '恶名狩猎'] == []
+
+
+def test_sequential_agent_ordering_and_per_stage_card_split() -> None:
+    """按代理人顺位模式严格按 A -> C 分段拆卡，不提前合并后位角色的同名芯片副本。"""
+    calc = CultivateCalculator()
+    # A(星见雅) 缺 5 紫冰结芯片(ceil(5 / (11/6))=3卡) + 高维数据 10(2场)
+    # C(艾莲) 缺 7 紫冰结芯片(含余料后仍归属阶段 2 独立拆卡)
+    r_a = AvatarCalcResponse(
+        avatar_id=1091,
+        avatar_name='星见雅',
+        skill_consume=[
+            MaterialItem(item_id=100133, name='特化冰结芯片', count=5),
+            MaterialItem(item_id=110012, name='高维数据：蚀梦残铁', count=10),
+        ],
+        user_owns_materials={},
+    )
+    r_c = AvatarCalcResponse(
+        avatar_id=1191,
+        avatar_name='艾莲',
+        skill_consume=[
+            MaterialItem(item_id=100133, name='特化冰结芯片', count=7),
+        ],
+        user_owns_materials={},
+    )
+    opts_seq = PlannerOptions(
+        schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+        drop_rate_mode=DropRateMode.EXPECTED,
+    )
+    summary = calc.aggregate_and_plan([r_a, r_c], opts_seq)
+    assert summary.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT
+
+    # 阶段 1 全部为星见雅，阶段 2 全部为艾莲；同名冰结测试独立分段，不把 C 提前合入 A
+    assert [(e.stage_order, e.stage_key, e.mission_name or e.mission_type_name, e.card_num, e.plan_times) for e in summary.charge_plan_entries] == [
+        (1, 'agent:1091', '秽蚀·狛野真斗', '默认数量', 2),
+        (1, 'agent:1091', '冰结测试', '3', 1),
+        (2, 'agent:1191', '冰结测试', '4', 1),
+    ]
+    assert summary.charge_plan_entries[0].stage_label == '#1 星见雅'
+    assert summary.charge_plan_entries[2].stage_label == '#2 艾莲'
+
+    # 总卡数 3 + 4 = 7，与合并总算 ceil(12 / (11/6)) = 7 完全守恒
+    agg_summary = calc.aggregate_and_plan([r_a, r_c], PlannerOptions(schedule_mode=PlanScheduleMode.AGGREGATE))
+    assert summary.total_stamina == agg_summary.total_stamina
+    assert [(m.name, m.need, m.owned, m.lack) for m in summary.material_lines] == [
+        (m.name, m.need, m.owned, m.lack) for m in agg_summary.material_lines
+    ]
+
+    assert len(summary.agent_stages) == 2
+    assert summary.agent_stages[0].total_stamina == 140
+    assert summary.agent_stages[0].cumulative_stamina == 140
+    assert summary.agent_stages[1].total_stamina == 80
+    assert summary.agent_stages[1].cumulative_stamina == 220
+
+
+def test_sequential_tiered_conservative_lazy_min_synthesis_preserves_low_tier_and_mod3() -> None:
+    """保守单向 3 合 1 串行扣减：按需最小合成，不毁坏后位所需低阶材料，且保留 mod 3 余数。"""
+    calc = CultivateCalculator()
+    # 场景 1：背包 10 绿 20 蓝 0 紫；A 仅需 2 紫（耗 6 蓝，留 10 绿 14 蓝）；C 需 5 绿 15 蓝（耗 5 绿 14 蓝 + 3 绿合 1 蓝）-> 均不缺
+    r_a = AvatarCalcResponse(
+        avatar_id=1091,
+        avatar_name='代理人A',
+        skill_consume=[MaterialItem(item_id=100133, name='特化冰结芯片', count=2)],
+        user_owns_materials={100113: 10, 100123: 20, 100133: 0},
+    )
+    r_c = AvatarCalcResponse(
+        avatar_id=1191,
+        avatar_name='代理人C',
+        skill_consume=[
+            MaterialItem(item_id=100113, name='基础冰结芯片', count=5),
+            MaterialItem(item_id=100123, name='进阶冰结芯片', count=15),
+        ],
+        user_owns_materials={100113: 10, 100123: 20, 100133: 0},
+    )
+    summary1 = calc.aggregate_and_plan(
+        [r_a, r_c],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            synthesis_mode=SynthesisMode.CONSERVATIVE_UP,
+        ),
+    )
+    assert summary1.charge_plan_entries == []
+    assert all(stage.already_fulfilled for stage in summary1.agent_stages)
+
+    # 场景 2：背包 4 绿 2 蓝 0 紫；A 需 1 紫（耗 2 蓝 + 3 绿，严格保留 1 绿）；C 需 1 绿 -> 均不缺
+    r_a2 = AvatarCalcResponse(
+        avatar_id=1091,
+        avatar_name='代理人A',
+        skill_consume=[MaterialItem(item_id=100133, name='特化冰结芯片', count=1)],
+        user_owns_materials={100113: 4, 100123: 2, 100133: 0},
+    )
+    r_c2 = AvatarCalcResponse(
+        avatar_id=1191,
+        avatar_name='代理人C',
+        skill_consume=[MaterialItem(item_id=100113, name='基础冰结芯片', count=1)],
+        user_owns_materials={100113: 4, 100123: 2, 100133: 0},
+    )
+    summary2 = calc.aggregate_and_plan(
+        [r_a2, r_c2],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            synthesis_mode=SynthesisMode.CONSERVATIVE_UP,
+        ),
+    )
+    assert summary2.charge_plan_entries == []
+
+
+def test_sequential_tiered_bidirectional_integer_conservation() -> None:
+    """双向折算串行模式使用精确整数绿等效扣减，总电量与合并模式严格守恒。"""
+    calc = CultivateCalculator()
+    r_a = AvatarCalcResponse(
+        avatar_id=1091,
+        avatar_name='代理人A',
+        skill_consume=[
+            MaterialItem(item_id=100113, name='基础冰结芯片', count=10),
+            MaterialItem(item_id=100133, name='特化冰结芯片', count=5),
+        ],
+        user_owns_materials={100113: 0, 100123: 0, 100133: 20},
+    )
+    r_c = AvatarCalcResponse(
+        avatar_id=1191,
+        avatar_name='代理人C',
+        skill_consume=[MaterialItem(item_id=100133, name='特化冰结芯片', count=20)],
+        user_owns_materials={100113: 0, 100123: 0, 100133: 20},
+    )
+    agg = calc.aggregate_and_plan(
+        [r_a, r_c],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.AGGREGATE,
+            synthesis_mode=SynthesisMode.BIDIRECTIONAL,
+        ),
+    )
+    seq = calc.aggregate_and_plan(
+        [r_a, r_c],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            synthesis_mode=SynthesisMode.BIDIRECTIONAL,
+        ),
+    )
+    assert seq.total_stamina == agg.total_stamina
+    assert seq.agent_stages[0].already_fulfilled is True
+    assert seq.agent_stages[1].already_fulfilled is False
+
+
+def test_sequential_farm_surplus_carryover_conserves_total_stamina_across_10_agents() -> None:
+    """10 代理人共享高维/芯片/经验/丁尼时，独立刷本余料池结转确保总电量与合并总算严格守恒，且不污染真实库存展示。"""
+    calc = CultivateCalculator()
+    responses = [
+        AvatarCalcResponse(
+            avatar_id=1000 + i,
+            avatar_name=f'代理人{i}',
+            avatar_consume=[
+                MaterialItem(item_id=300003, name='资深调查员记录', count=7),  # 21,000 EXP
+                MaterialItem(item_id=10, name='丁尼', count=30_000),
+            ],
+            skill_consume=[
+                MaterialItem(item_id=110001, name='高维数据：凶刑讣告', count=3),
+                MaterialItem(item_id=100133, name='特化冰结芯片', count=2),
+            ],
+            user_owns_materials={10: 10_000, 110001: 1, 100133: 1, 300003: 2},
+        )
+        for i in range(1, 11)
+    ]
+    for drop_mode in (DropRateMode.EXPECTED, DropRateMode.CONSERVATIVE):
+        for common_prio in (
+            CommonResourcePriority.FOLLOW_AGENT,
+            CommonResourcePriority.DENNY_GLOBAL_LAST,
+            CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST,
+        ):
+            agg = calc.aggregate_and_plan(
+                responses,
+                PlannerOptions(
+                    schedule_mode=PlanScheduleMode.AGGREGATE,
+                    drop_rate_mode=drop_mode,
+                ),
+            )
+            seq = calc.aggregate_and_plan(
+                responses,
+                PlannerOptions(
+                    schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+                    drop_rate_mode=drop_mode,
+                    common_resource_priority=common_prio,
+                ),
+            )
+            assert seq.total_stamina == agg.total_stamina
+            # 真实背包 owned 展示未被虚拟刷本余料污染
+            owned_by_name = {m.name: m.owned for m in seq.material_lines}
+            assert owned_by_name['丁尼'] == 10_000
+            assert owned_by_name['高维数据：凶刑讣告'] == 1
+            assert owned_by_name['特化冰结芯片'] == 1
+
+
+def test_sequential_common_resource_priority_modes_and_deferred_conservation() -> None:
+    """校验三种基础资源沉底策略及各阶段 deferred_*_lack 与全局沉底缺口的严格守恒。"""
+    calc = CultivateCalculator()
+    # 3 人各需 400k 丁尼（总 1,200k，库存 500k -> 全局缺 700k）、80 紫书=240k EXP（总 720k，库存 100 紫书=300k -> 全局缺 420k EXP）
+    responses = [
+        AvatarCalcResponse(
+            avatar_id=1010 + i,
+            avatar_name=name,
+            avatar_consume=[
+                MaterialItem(item_id=10, name='丁尼', count=400_000),
+                MaterialItem(item_id=300003, name='资深调查员记录', count=80),
+                MaterialItem(item_id=100231, name='先行者认证章', count=3),
+            ],
+            user_owns_materials={10: 500_000, 300003: 100},
+        )
+        for i, name in enumerate(('星见雅', '仪玄', '猫又'))
+    ]
+
+    # 1) 仅丁尼全局沉底（默认）
+    denny_last = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            common_resource_priority=CommonResourcePriority.DENNY_GLOBAL_LAST,
+        ),
+    )
+    denny_entries = [e for e in denny_last.charge_plan_entries if e.mission_name == '赏金专项']
+    assert all(
+        e.stage_order == 9999 and e.stage_key == 'deferred_common' and e.stage_label == '全局沉底 · 丁尼'
+        for e in denny_entries
+    )
+    assert [s.deferred_denny_lack for s in denny_last.agent_stages] == [0, 300_000, 400_000]
+    assert sum(s.deferred_denny_lack for s in denny_last.agent_stages) == 700_000
+    assert all(s.deferred_agent_exp_lack == 0 for s in denny_last.agent_stages)
+    exp_entries_inline = [e for e in denny_last.charge_plan_entries if e.mission_name == '调查专项']
+    assert all(e.stage_order < 9999 for e in exp_entries_inline)
+
+    # 2) 丁尼与经验书全局沉底
+    both_last = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            common_resource_priority=CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST,
+        ),
+    )
+    deferred_entries = [e for e in both_last.charge_plan_entries if e.stage_order == 9999]
+    assert {e.mission_name for e in deferred_entries} == {'赏金专项', '调查专项'}
+    assert all(e.stage_label == '全局沉底 · 丁尼与经验' for e in deferred_entries)
+    assert sum(s.deferred_denny_lack for s in both_last.agent_stages) == 700_000
+    assert [s.deferred_agent_exp_lack for s in both_last.agent_stages] == [0, 180_000, 240_000]
+    assert sum(s.deferred_agent_exp_lack for s in both_last.agent_stages) == 420_000
+
+    # 3) 跟随代理人（角色内沉底）
+    follow = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            common_resource_priority=CommonResourcePriority.FOLLOW_AGENT,
+        ),
+    )
+    assert all(e.stage_order < 9999 for e in follow.charge_plan_entries)
+    assert all(s.deferred_denny_lack == 0 and s.deferred_agent_exp_lack == 0 for s in follow.agent_stages)
+    # 三种沉底策略总电量严格守恒
+    assert denny_last.total_stamina == both_last.total_stamina == follow.total_stamina
+
+    # 4) 关闭 include_denny 时，不生成全局沉底丁尼，且各阶段 deferred_denny_lack 为 0
+    no_denny = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            common_resource_priority=CommonResourcePriority.DENNY_GLOBAL_LAST,
+            include_denny=False,
+        ),
+    )
+    assert [e for e in no_denny.charge_plan_entries if e.mission_name == '赏金专项'] == []
+    assert all(s.deferred_denny_lack == 0 for s in no_denny.agent_stages)
+
+
+def test_sequential_notorious_hunt_and_deep_pursuit_scopes() -> None:
+    """校验顺位模式周本分段排程及 DeepPursuitScope 三态边界（含首位已达标顺延与周本缺口为 0 不越级）。"""
+    calc = CultivateCalculator()
+    # A(Boss1×4) -> C(Boss2×6) -> B(Boss1×5)
+    r_a = AvatarCalcResponse(
+        avatar_id=101,
+        avatar_name='代理人A',
+        skill_consume=[MaterialItem(item_id=110501, name='浊纹晶质', count=4)],
+        user_owns_materials={},
+    )
+    r_c = AvatarCalcResponse(
+        avatar_id=102,
+        avatar_name='代理人C',
+        skill_consume=[MaterialItem(item_id=110502, name='腥风之握', count=6)],
+        user_owns_materials={},
+    )
+    r_b = AvatarCalcResponse(
+        avatar_id=103,
+        avatar_name='代理人B',
+        skill_consume=[MaterialItem(item_id=110501, name='浊纹晶质', count=5)],
+        user_owns_materials={},
+    )
+
+    # 1) 恶名狩猎必须严格按 A -> C -> B 分段输出，不可把 B 的同首领提前并入 A
+    first_only = calc.aggregate_and_plan(
+        [r_a, r_c, r_b],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            deep_pursuit_scope=DeepPursuitScope.FIRST_AGENT,
+            weekly_free_hunt_quota=3,
+        ),
+    )
+    assert [(e.stage_order, e.mission_type_name, e.plan_times) for e in first_only.notorious_hunt_entries] == [
+        (1, '魇缚者·叶释渊', 4),
+        (2, '初生死路屠夫', 6),
+        (3, '魇缚者·叶释渊', 5),
+    ]
+    # 仅首位 A 开启深度追猎：4 - 3 免费 = 1 场；C 与 B 均不生成深度追猎
+    deep_first = [e for e in first_only.charge_plan_entries if e.category_name == '恶名狩猎']
+    assert [(e.stage_order, e.mission_type_name, e.plan_times) for e in deep_first] == [
+        (1, '魇缚者·叶释渊', 1),
+    ]
+
+    # 2) ALL_AGENTS：共享 3 次免费，总深度追猎 = (4+6+5)-3 = 12 场
+    all_agents = calc.aggregate_and_plan(
+        [r_a, r_c, r_b],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            deep_pursuit_scope=DeepPursuitScope.ALL_AGENTS,
+            weekly_free_hunt_quota=3,
+        ),
+    )
+    deep_all = [e for e in all_agents.charge_plan_entries if e.category_name == '恶名狩猎']
+    assert [(e.stage_order, e.mission_type_name, e.plan_times) for e in deep_all] == [
+        (1, '魇缚者·叶释渊', 1),
+        (2, '初生死路屠夫', 6),
+        (3, '魇缚者·叶释渊', 5),
+    ]
+
+    # 3) 首位待培养代理人仍在刷芯片但周本缺口为 0：不可越级为后位开启深度追猎
+    r_a_chip_only = AvatarCalcResponse(
+        avatar_id=101,
+        avatar_name='代理人A',
+        skill_consume=[MaterialItem(item_id=100133, name='特化冰结芯片', count=10)],
+        user_owns_materials={},
+    )
+    no_spill = calc.aggregate_and_plan(
+        [r_a_chip_only, r_c],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            deep_pursuit_scope=DeepPursuitScope.FIRST_AGENT,
+            weekly_free_hunt_quota=3,
+        ),
+    )
+    assert no_spill.agent_stages[0].already_fulfilled is False
+    assert [e for e in no_spill.charge_plan_entries if e.category_name == '恶名狩猎'] == []
+
+    # 4) 首位代理人已完全达标（库存已满足所有需求）：首位资格自然顺延至 C
+    r_a_done = AvatarCalcResponse(
+        avatar_id=101,
+        avatar_name='代理人A',
+        skill_consume=[MaterialItem(item_id=100133, name='特化冰结芯片', count=5)],
+        user_owns_materials={100133: 10},
+    )
+    rollover = calc.aggregate_and_plan(
+        [r_a_done, r_c, r_b],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.SEQUENTIAL_AGENT,
+            deep_pursuit_scope=DeepPursuitScope.FIRST_AGENT,
+            weekly_free_hunt_quota=3,
+        ),
+    )
+    assert rollover.agent_stages[0].already_fulfilled is True
+    assert rollover.agent_stages[1].already_fulfilled is False
+    deep_rollover = [e for e in rollover.charge_plan_entries if e.category_name == '恶名狩猎']
+    assert [(e.stage_order, e.mission_type_name, e.plan_times) for e in deep_rollover] == [
+        (2, '初生死路屠夫', 3),  # C 独享 3 次免费，剩余 3 场深度追猎；B 不开启
+    ]
 
