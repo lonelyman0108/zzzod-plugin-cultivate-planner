@@ -15,6 +15,7 @@ from qfluentwidgets import (
 )
 
 from ..core.snapshot import CultivateSnapshot, SnapshotParseError
+from .styles import get_palette
 
 
 class SnapshotImportDialog(MessageBoxBase):
@@ -28,7 +29,7 @@ class SnapshotImportDialog(MessageBoxBase):
 
         tip = CaptionLabel(
             '在浏览器打开绝区零官方养成指南页（act.mihoyo.com/zzz/gt/character-builder-h/index.html），\n'
-            '点击脚本猫浮窗「一键采集并复制 JSON」后，粘贴到下方或直接点击「读取剪贴板」。\n'
+            '在采集器面板完成「采集快照数据」与「复制快照 JSON」后，粘贴至下方或点击「读取剪贴板」。\n'
             '（纯本地离线解析，不监听端口、不含任何账号 Cookie）',
             self,
         )
@@ -58,13 +59,13 @@ class SnapshotImportDialog(MessageBoxBase):
 
         self.yesButton.setText('确认导入')
         self.cancelButton.setText('取消')
-        self.widget.setMinimumWidth(540)
+        self.widget.setMinimumWidth(560)
 
     def _on_paste_clipboard(self) -> None:
         cb = QApplication.clipboard()
         text = cb.text() if cb is not None else ''
         if not text.strip():
-            self._set_error('剪贴板当前为空，请先在浏览器中点击脚本猫的「采集库存并复制 JSON」。')
+            self._set_error('剪贴板当前为空，请先在浏览器采集器中完成「采集快照数据」并点击「复制快照 JSON」。')
             return
         self.json_edit.setPlainText(text)
 
@@ -85,9 +86,10 @@ class SnapshotImportDialog(MessageBoxBase):
 
     def _on_text_changed(self) -> None:
         raw = self.json_edit.toPlainText().strip()
+        pal = get_palette()
         if not raw:
             self.parsed_snapshot = None
-            self.status_label.setStyleSheet('')
+            self.status_label.setStyleSheet(f'color: {pal.text_muted};')
             self.status_label.setText('等待粘贴快照 JSON...')
             return
         try:
@@ -100,17 +102,19 @@ class SnapshotImportDialog(MessageBoxBase):
         role_txt = (
             f'{snap.role.nickname} ({snap.role.region}, Lv.{snap.role.level})'
             if snap.role
-            else '未含角色昵称'
+            else '未含绳匠昵称'
         )
-        self.status_label.setStyleSheet('color: #107c10;')
+        unlocked_cnt = sum(1 for a in snap.avatars if a.unlocked)
+        self.status_label.setStyleSheet(f'color: {pal.tones["green"].text}; font-weight: 600;')
         self.status_label.setText(
-            f'✅ 快照格式有效：{role_txt} | 代理人 {len(snap.avatars)} 位'
-            f' | 背包库存 {len(snap.inventory_by_name)} 项 | 核心材料映射 {len(snap.avatar_materials)} 位'
+            f'快照校验通过：{role_txt} · 已拥有代理人 {unlocked_cnt} 位（总计 {len(snap.avatars)} 位）'
+            f' · 背包库存 {len(snap.inventory_by_name)} 项 · 核心映射 {len(snap.avatar_materials)} 位'
         )
 
     def _set_error(self, msg: str) -> None:
-        self.status_label.setStyleSheet('color: #c42b1c;')
-        self.status_label.setText(f'❌ {msg}')
+        pal = get_palette()
+        self.status_label.setStyleSheet(f'color: {pal.tones["red"].text}; font-weight: 600;')
+        self.status_label.setText(f'校验失败：{msg}')
 
     def validate(self) -> bool:
         if self.parsed_snapshot is not None:

@@ -46,7 +46,7 @@ class SnapshotParseError(ValueError):
 
 @dataclass
 class CultivateSnapshot:
-    """从浏览器官方养成页一键采集导入的本地完整快照。"""
+    """从浏览器官方养成页采集导入的本地完整快照。"""
 
     exported_at: str = ''
     server: ServerRegion = ServerRegion.CN
@@ -140,7 +140,7 @@ class CultivateSnapshot:
     def from_json_text(cls, raw_text: str) -> CultivateSnapshot:
         text = (raw_text or '').strip()
         if not text:
-            raise SnapshotParseError('粘贴内容为空，请先在官方养成指南页点击脚本猫的「一键采集并复制 JSON」。')
+            raise SnapshotParseError('粘贴内容为空，请先在官方养成指南页通过浏览器采集器完成「采集快照数据」并点击「复制快照 JSON」。')
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -308,7 +308,7 @@ def plan_from_snapshot(
     strip_mindscape_bonus: bool = True,
     registry: MaterialDungeonRegistry | None = None,
 ) -> PlanCalculationSummary:
-    """基于本地导入的快照与自由编辑的目标等级，0ms 离线完成多角色联合核算与刷本排期。"""
+    """基于本地导入的快照与培养目标，离线完成多代理人联合核算与副本排期。"""
     avatar_map = {a.avatar_id: a for a in snapshot.avatars}
     name_to_id = snapshot.name_to_id
     calc_responses = []

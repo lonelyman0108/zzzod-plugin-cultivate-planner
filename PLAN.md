@@ -19,7 +19,7 @@
 | Phase 3 | OneDragon 计划桥接层（`bridge/`） | ✅ 已完成 | 同进程读写 `ChargePlanConfig` / `NotoriousHuntConfig`、`plan_id` 托管替换、本地快照持久化 |
 | Phase 4 | 浏览器脚本猫采集器 + PySide6 离线规划界面 | ✅ 已完成 | `userscript/zzz-onedragon-cultivate-exporter.user.js` + `SnapshotImportDialog` + `CultivatePlannerInterface` + `preview_ui.py` |
 | Phase 5 | 插件装配与商店契约校验 | ✅ 已完成 | `plugin.json` (`risk: ["clipboard"]`) / `const.py` / `factory.py` / `app.py` / `app_setting.py` + 24 项单测 & `ruff` & `node --check` 全绿 |
-| Phase 6 | 真实浏览器采集实测、体验优化与 Windows 端验收 | 🔄 体验优化与 Mac 渲染自检完成，待 Win 验收 | 真号采集全通 + 脚本 v0.2（等级/突破/专武展示、一键 S/A/全部/未满级勾选）+ 专武策略（含仓库未装备专武）+ 插件分段式界面重构；待同步 Windows 验收 |
+| Phase 6 | 真实浏览器采集实测、体验优化与 Windows 端验收 | 进行中（v0.4.0 方案 C 双栏脚本与插件端实机缺陷修复已验收，待 Win 终验） | 真号采集全通 + 脚本 v0.4.0 方案 C 左右双栏与采集/复制双主按钮接力、本地时区导出 + 插件双主题样式系统、本地时区显示、滚屏防跳顶、筛选/快捷勾选、结构化缺口表格、设置页对齐与大额数值防截断；待同步 Windows 验收 |
 
 ---
 
@@ -88,8 +88,18 @@
   - 改为 `SegmentedWidget` 4 分页工作区（`培养目标` / `刷本计划` / `材料缺口` / `核算与写入设置`），消除多层大表格纵向堆叠
   - 目标页新增快速批量导入（S/A/全部/未满级）、批量预设/清理已达标、音擎策略快捷切换、搜索与筛选，并清晰展示当前→目标等级/突破/基础技/专武状态
   - 材料页默认开启「仅显示有缺口材料」+ 分类筛选 + 数值右对齐与缺口高亮；完成 `--demo` 与 `--live` 无头渲染截图自检（修复表格重绘残留控件与 PySide6 对齐弃用告警）
+- [x] 双端体验深度重构与专业化验收（脚本 v0.4.0 + 插件 UI v2.1）：
+  - **浏览器采集脚本 v0.4.0（方案 C 宽版左右双栏浮窗）**（`userscript/zzz-onedragon-cultivate-exporter.user.js`）：
+    - 左栏 276px 控制区（2×2 账号摘要卡 + 垂直两阶段进度追踪器 + 顺序接力双主按钮「1 采集快照数据」→「2 复制快照 JSON」+ 「下载 JSON 文件」与语义状态区），右栏全高独立滚动预览区（支持筛选/搜索/排序与实时 `采集中`/`已采` 卡片状态），窄屏自动回退上下结构；
+    - 修复 `exported_at` 与下载文件名时区偏差，改为 `formatLocalIsoTimestamp()` 输出本地时区 ISO 8601；全量采用内联 SVG 图标（零 Emoji）。
+  - **插件双主题样式系统、实机细节修复与交互升级**（`cultivate_planner/ui/styles.py` / `planner_interface.py` / `target_edit_dialog.py` / `snapshot_import_dialog.py` / `models.py` / `calculator.py`）：
+    - 顶部卡片重塑为标题状态徽章（`format_sync_timestamp()` 自动将 UTC `Z` 及带偏移时间转为本机时区显示）+ 独立关键库存信息条 + 4 张语义色条 KPI 卡 + 琥珀提示横幅，InfoBar 移至右下角防遮挡，全面适配浅色与深色双主题；
+    - 培养目标页移除添加/删除代理人按钮，全量同步快照代理人；新增 7 个互斥视图筛选胶囊与 5 个快捷勾选按钮，彻底修复勾选/取消勾选时滚动条跳回顶部问题；
+    - 刷本计划页新增 `ShortfallBadgeItem` 结构化缺口数据，按副本关卡聚合渲染拆卡排期与绿/蓝/紫/高维/周本彩色品阶徽章并放宽「预计电量」列至 116px（防 5–6 位数截断），材料缺口页放宽数值与「净缺口」列至 124/148px（防千万级丁尼截断），同时保证写入 OneDragon 的原始拆卡条目完整无损；
+    - 核算与写入设置页统一两张卡片 5 列网格（固定 112px 标签列）并用细水平分隔线将复选框清晰分组对齐；
+  - **全局文案专业化审计与自动化测试补强**：全面清理 `0ms` / `一键` / 口语黑话 / UI 图标 Emoji 与旧版按钮名残留，补强滚屏防跳顶、筛选与快捷勾选、结构化缺口聚合写入、本地时区格式化、大额列宽防截断、全局文案卫生等回归测试并同步更新 `README.md`。
 - [ ] 将仓库同步至 Windows 端 OneDragon `plugins/.dev/zzzod-plugin-cultivate-planner/`
-- [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、一键写入后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
+- [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、写入计划后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
 
-**验证结果**：真号浏览器全链路采集 + 无头渲染 4 分页截图自检全通过；`pytest` **24 passed (0 warnings)**、`ruff` 零告警、`node --check` 通过。  
+**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题全选 33 人压力场景 6 图）独立视觉验收全通过；`pytest -v tests`、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
 **阻塞项**：待同步至 Windows 端 OneDragon 实机验收 GUI 集成与热重载

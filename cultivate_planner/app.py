@@ -47,7 +47,7 @@ class CultivatePlannerApp(ZApplication):
         state = store.load(self._instance_idx)
         enabled_targets = [t for t in state.targets if t.enabled]
         if not enabled_targets:
-            return self.round_fail('尚未配置启用的养成目标，请先在插件设置页添加代理人目标')
+            return self.round_fail('尚未勾选启用的培养目标，请先在插件设置页勾选至少一位代理人')
 
         cfg: CultivatePlannerConfig = self.ctx.run_context.get_config(
             app_id=const.APP_ID,
@@ -99,9 +99,9 @@ class CultivatePlannerApp(ZApplication):
             store.save(self._instance_idx, state)
             return self.round_success(
                 status=(
-                    f'已刷新计划：体力 +{res.charge_plan_written} 条，'
-                    f'恶名狩猎 +{res.notorious_hunt_written} 条，预计总电量 {summary.total_stamina}'
+                    f'已写入计划：体力计划 {res.charge_plan_written} 条，'
+                    f'恶名狩猎 {res.notorious_hunt_written} 条，预计消耗电量 {summary.total_stamina}'
                 )
             )
 
-        return self.round_success(status=f'离线核算完成，预计总电量 {summary.total_stamina}')
+        return self.round_success(status=f'离线核算完成，预计消耗电量 {summary.total_stamina}')

@@ -18,6 +18,7 @@ from .models import (
     MaterialShortfall,
     PlanCalculationSummary,
     PlannerOptions,
+    ShortfallBadgeItem,
     SynthesisMode,
 )
 
@@ -237,16 +238,22 @@ class CultivateCalculator:
                 owned_exp += owned_map.get(fam_iid, 0) * exp_val
 
         lack_exp = max(0, need_exp - owned_exp)
-        # 展示行折算为紫书（3000 EXP）等效，同时标注真实 EXP
+        # 展示行折算为高阶记录（3000 EXP）等效，同时标注真实 EXP
         purple_need = math.ceil(need_exp / 3000)
         purple_owned = owned_exp // 3000
         purple_lack = math.ceil(lack_exp / 3000) if lack_exp > 0 else 0
 
         top_item = max(items_and_routes, key=lambda pair: pair[1].tier)[0]
+        fam_items = self.registry.get_exp_family_items(fam_key)
+        top_exp_name = (
+            max(fam_items, key=lambda it: it[1])[2]
+            if fam_items
+            else (top_item.name or sample_route.family_label)
+        )
         summary.material_lines.append(
             MaterialShortfall(
                 item_id=top_item.item_id,
-                name=f'{sample_route.family_label}（紫书等效）',
+                name=f'{top_exp_name}（高阶等效）',
                 category=sample_route.category,
                 need=purple_need,
                 owned=purple_owned,
@@ -267,6 +274,14 @@ class CultivateCalculator:
 
         exp_per_card = _pick_drop_rate(sample_route.category, opts.drop_rate_mode)
         total_cards = math.ceil(lack_exp / exp_per_card)
+        badges = [
+            ShortfallBadgeItem(
+                name=top_exp_name,
+                lack=purple_lack,
+                tier=3,
+                unit=f'约 {lack_exp:,} EXP',
+            )
+        ]
         for plan_times, card_num in split_combat_sim_cards(total_cards):
             stamina_per_run = int(card_num) * COMBAT_SIM_STAMINA_PER_CARD
             summary.charge_plan_entries.append(
@@ -279,9 +294,11 @@ class CultivateCalculator:
                     card_num=card_num,
                     stamina_per_run=stamina_per_run,
                     total_stamina=plan_times * stamina_per_run,
-                    material_label=sample_route.family_label,
-                    lack_summary=f'缺 {lack_exp:,} EXP（≈{purple_lack} 紫书，需 {total_cards} 卡）',
+                    material_label=top_exp_name,
+                    lack_summary=f'缺 {lack_exp:,} EXP（约 {purple_lack} 个{top_exp_name}，需 {total_cards} 卡）',
                     priority=CATEGORY_PRIORITY[sample_route.category],
+                    shortfall_items=list(badges),
+                    total_cards=total_cards,
                 )
             )
 
@@ -379,8 +396,24 @@ class CultivateCalculator:
 
         lack_desc_parts = [f'{line.name}缺{line.lack}' for line in lines if line.lack > 0]
         if not lack_desc_parts:
-            lack_desc_parts = [f'折合紫缺 {lack_purple_equiv:.2f}']
+            lack_desc_parts = [f'折合高阶等效缺 {lack_purple_equiv:.2f}']
         lack_desc = '、'.join(lack_desc_parts) + f'（需 {total_cards} 卡）'
+
+        shortfall_items = [
+            ShortfallBadgeItem(name=line.name, lack=line.lack, tier=line.tier)
+            for line in lines
+            if line.lack > 0
+        ]
+        if not shortfall_items:
+            purple_name = fam_names[2] if len(fam_names) >= 3 else sample_route.family_label
+            shortfall_items = [
+                ShortfallBadgeItem(
+                    name=purple_name,
+                    lack=max(1, math.ceil(lack_purple_equiv - 1e-9)),
+                    tier=3,
+                    unit='高阶等效',
+                )
+            ]
 
         for plan_times, card_num in split_combat_sim_cards(total_cards):
             stamina_per_run = int(card_num) * COMBAT_SIM_STAMINA_PER_CARD
@@ -397,6 +430,8 @@ class CultivateCalculator:
                     material_label=sample_route.family_label,
                     lack_summary=lack_desc,
                     priority=CATEGORY_PRIORITY[sample_route.category],
+                    shortfall_items=list(shortfall_items),
+                    total_cards=total_cards,
                 )
             )
 
@@ -461,6 +496,7 @@ class CultivateCalculator:
             if not opts.include_denny:
                 return
             total_cards = math.ceil(lack / DENNY_PER_CARD)
+            denny_badges = [ShortfallBadgeItem(name='丁尼', lack=lack, tier=0)]
             for plan_times, card_num in split_combat_sim_cards(total_cards):
                 stamina_per_run = int(card_num) * COMBAT_SIM_STAMINA_PER_CARD
                 summary.charge_plan_entries.append(
@@ -476,6 +512,8 @@ class CultivateCalculator:
                         material_label='丁尼',
                         lack_summary=f'缺 {lack:,} 丁尼（需 {total_cards} 卡）',
                         priority=CATEGORY_PRIORITY['denny'],
+                        shortfall_items=list(denny_badges),
+                        total_cards=total_cards,
                     )
                 )
             return
@@ -493,15 +531,24 @@ class CultivateCalculator:
                     stamina_per_run=EXPERT_STAMINA_PER_RUN,
                     total_stamina=runs * EXPERT_STAMINA_PER_RUN,
                     material_label=line.name,
-                    lack_summary=f'缺 {lack} 个（{EXPERT_DROP_PER_RUN} 个/场，需 {runs} 场）',
+                    lack_summary=f'{line.name}缺 {lack} 个（{EXPERT_DROP_PER_RUN} 个/场，需 {runs} 场）',
                     priority=CATEGORY_PRIORITY['expert'],
+                    shortfall_items=[
+                        ShortfallBadgeItem(
+                            name=line.name,
+                            lack=lack,
+                            tier=0,
+                            unit=f'{EXPERT_DROP_PER_RUN}个/场',
+                        )
+                    ],
+                    total_cards=0,
                 )
             )
             return
 
         if route.category == 'notorious':
             runs = math.ceil(lack / NOTORIOUS_DROP_PER_RUN)
-            # 1) 始终写入恶名狩猎周本计划（优先消耗每周 3 次 0 体力免费额度）
+            # 1) 始终写入恶名狩猎计划（优先使用每周 3 次免费额度）
             summary.notorious_hunt_entries.append(
                 DungeonFarmEntry(
                     target_plan='notorious_hunt',
@@ -513,11 +560,20 @@ class CultivateCalculator:
                     stamina_per_run=0,
                     total_stamina=0,
                     material_label=line.name,
-                    lack_summary=f'缺 {lack} 个（免费周本优先，共需 {runs} 场）',
+                    lack_summary=f'{line.name}缺 {lack} 个（优先使用每周免费额度，共需 {runs} 场）',
                     priority=CATEGORY_PRIORITY['notorious'],
+                    shortfall_items=[
+                        ShortfallBadgeItem(
+                            name=line.name,
+                            lack=lack,
+                            tier=0,
+                            unit=f'{NOTORIOUS_DROP_PER_RUN}个/场',
+                        )
+                    ],
+                    total_cards=0,
                 )
             )
-            # 2) 仅用户开启允许深度追猎时，才把超出免费额度的缺口追加到体力计划（60 电量/场）
+            # 2) 仅开启允许深度追猎时，将超出每周免费额度的缺口追加至体力计划（60 电量/场）
             if opts.allow_deep_pursuit:
                 deep_runs = max(0, runs - max(0, opts.weekly_free_hunt_quota))
                 if deep_runs > 0:
@@ -532,7 +588,16 @@ class CultivateCalculator:
                             stamina_per_run=NOTORIOUS_DEEP_STAMINA_PER_RUN,
                             total_stamina=deep_runs * NOTORIOUS_DEEP_STAMINA_PER_RUN,
                             material_label=f'{line.name}（深度追猎）',
-                            lack_summary=f'总缺 {lack} 个，扣本周免费 {opts.weekly_free_hunt_quota} 次后深度追猎 {deep_runs} 场',
+                            lack_summary=f'总缺 {lack} 个，扣除每周免费额度 {opts.weekly_free_hunt_quota} 次后深度追猎 {deep_runs} 场',
                             priority=CATEGORY_PRIORITY['notorious'],
+                            shortfall_items=[
+                                ShortfallBadgeItem(
+                                    name=line.name,
+                                    lack=deep_runs,
+                                    tier=0,
+                                    unit=f'总缺 {lack} · 扣每周免费 {opts.weekly_free_hunt_quota} 次',
+                                )
+                            ],
+                            total_cards=0,
                         )
                     )

@@ -1,6 +1,6 @@
 """绝区零精确离线逐级养成消耗引擎（数据核验自游戏解包表 zzz-nanoka-data-0delay）。
 
-用于在导入浏览器采集快照后，完全离线、0 延迟地自由调整每个代理人的目标等级、5 项普通技、
+用于在导入浏览器采集快照后，完全离线调整每个代理人的目标等级、5 项普通技、
 核心技 A~F 及目标音擎等级并实时重算所需材料。
 
 核验口径：
@@ -330,13 +330,13 @@ def resolve_effective_weapon(
         if is_sig and is_eq:
             src, lbl = 'signature_equipped', '专武·已装'
         elif is_sig and owned_list:
-            src, lbl = 'signature_unequipped', '专武·仓库未装'
+            src, lbl = 'signature_unequipped', '专武·仓库'
         elif is_sig:
             src, lbl = 'manual', '专武·未持有'
         elif is_eq:
             src, lbl = 'equipped_non_sig', '非专武·已装'
         elif owned_list:
-            src, lbl = 'manual', '指定·仓库未装'
+            src, lbl = 'manual', '指定·仓库'
         else:
             src, lbl = 'manual', '指定·未持有'
         return ResolvedWeaponState(
@@ -377,7 +377,7 @@ def resolve_effective_weapon(
             current_level=cur_lv,
             current_promotes=cur_prom,
             source='signature_unequipped',
-            status_label='专武·仓库未装',
+            status_label='专武·仓库',
             signature_name=sig_name,
         )
 
@@ -410,7 +410,7 @@ def resolve_effective_weapon(
             name='',
             profession=detail.profession,
             source='missing_signature',
-            status_label='未持有专武(不计)',
+            status_label='未持有专武',
             signature_name=sig_name,
         )
 
@@ -448,7 +448,7 @@ def is_agent_unmaxed(
     weapon_catalog: dict[int, tuple[WeaponInfo, list[tuple[int, int]]]] | None = None,
     weapon_policy: WeaponPlanPolicy = WeaponPlanPolicy.SIGNATURE_ONLY,
 ) -> bool:
-    """判断已拥有代理人是否尚未拉满（等级<60、核心技<F 或生效音擎<60）。"""
+    """判断已拥有代理人是否尚未达到满级（等级<60、核心技<F 或生效音擎<60）。"""
     if not detail.unlocked:
         return False
     if detail.level < 60:
@@ -585,16 +585,16 @@ def compute_avatar_consume_offline(
             add(skill_bucket, boss_materials.expert_name, need_expert)
         else:
             warnings.append(
-                f'{detail.name}: 快照未包含该代理人的核心技高维数据材料映射（缺 {need_expert} 个），'
-                f'请在浏览器脚本猫中勾选该代理人重新采集一次'
+                f'{detail.name}：快照未包含该代理人的核心技高维数据材料映射（缺 {need_expert} 个），'
+                f'请在浏览器采集器中重新执行全量采集'
             )
     if need_weekly > 0:
         if boss_materials and boss_materials.weekly_name:
             add(skill_bucket, boss_materials.weekly_name, need_weekly)
         else:
             warnings.append(
-                f'{detail.name}: 快照未包含该代理人的周本核心材料映射（缺 {need_weekly} 个），'
-                f'请在浏览器脚本猫中勾选该代理人重新采集一次'
+                f'{detail.name}：快照未包含该代理人的周本核心材料映射（缺 {need_weekly} 个），'
+                f'请在浏览器采集器中重新执行全量采集'
             )
 
     # 4. 音擎等级 + 改装（经 resolve_effective_weapon 统一处理已装专武 / 仓库未装专武 / 手动指定）

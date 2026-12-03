@@ -8,8 +8,8 @@
   # 实机快照模式：直接加载 .poc_cache/live_snapshot.json
   ./.venv/bin/python scripts/preview_ui.py --live
 
-  # 无头渲染截图模式：导出 4 个分页截图供布局自检
-  QT_QPA_PLATFORM=offscreen ./.venv/bin/python scripts/preview_ui.py --live --screenshot /tmp/od_preview
+  # 无头渲染截图模式：导出 4 个分页截图供布局自检（支持 --theme light|dark）
+  QT_QPA_PLATFORM=offscreen ./.venv/bin/python scripts/preview_ui.py --live --theme light --screenshot /tmp/od_preview
 """
 
 from __future__ import annotations
@@ -20,10 +20,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
-ONEDRAGON_SRC = ROOT.parent / 'ZenlessZoneZero-OneDragon' / 'src'
 sys.path.insert(0, str(ROOT))
-if ONEDRAGON_SRC.exists():
-    sys.path.insert(0, str(ONEDRAGON_SRC))
+for _candidate in (
+    ROOT.parent / 'ZenlessZoneZero-OneDragon' / 'src',
+    ROOT.parent / 'temp' / 'ZenlessZoneZero-OneDragon' / 'src',
+):
+    if _candidate.exists():
+        sys.path.insert(0, str(_candidate))
+        break
 
 from one_dragon.utils import os_utils
 from zzz_od.application.charge_plan.charge_plan_config import ChargePlanConfig
@@ -189,20 +193,35 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='养成材料规划插件 PySide6 独立预览')
     parser.add_argument('--demo', action='store_true', help='预载示例快照')
     parser.add_argument('--live', action='store_true', help='加载 .poc_cache/live_snapshot.json 实机快照')
+    parser.add_argument(
+        '--theme',
+        choices=('light', 'dark'),
+        default='light',
+        help='预览主题（light / dark）',
+    )
     parser.add_argument('--screenshot', type=str, default='', help='无头渲染 4 个分页截图至指定目录后退出')
     args = parser.parse_args()
 
     from PySide6.QtWidgets import QApplication, QMainWindow
+    from qfluentwidgets import Theme, setTheme
 
     from cultivate_planner.ui.planner_interface import CultivatePlannerInterface
 
     app = QApplication(sys.argv)
+    is_dark = args.theme == 'dark'
+    setTheme(Theme.DARK if is_dark else Theme.LIGHT)
+
     work_dir = ROOT / '.poc_cache' / ('preview_shot_workdir' if args.screenshot else 'preview_workdir')
     ctx = build_fake_ctx(work_dir)
 
     win = QMainWindow()
-    win.setWindowTitle('养成材料规划 - 独立预览 (Mac/Win)')
-    win.resize(1160, 820)
+    win.setWindowTitle(f'养成材料规划 - 独立预览 ({args.theme})')
+    win.setStyleSheet(
+        'QMainWindow { background-color: #202020; }'
+        if is_dark
+        else 'QMainWindow { background-color: #f3f3f3; }'
+    )
+    win.resize(1200, 840)
 
     iface = CultivatePlannerInterface(ctx, parent=win)
     win.setCentralWidget(iface)
@@ -235,7 +254,13 @@ def main() -> int:
             loop.exec()
             app.processEvents()
 
-        # 等待导入成功 InfoBar 淡出或让布局完全收敛
+        # 截图前关闭瞬态导入成功 InfoBar，避免遮挡表格底行，便于完整审阅表格布局
+        from qfluentwidgets import InfoBar
+
+        for bar in win.findChildren(InfoBar):
+            bar.close()
+        _flush(120)
+
         out_dir = Path(args.screenshot)
         out_dir.mkdir(parents=True, exist_ok=True)
         for idx, key in enumerate(('targets', 'plans', 'materials', 'settings')):

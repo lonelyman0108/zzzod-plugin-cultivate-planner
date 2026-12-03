@@ -166,3 +166,92 @@ def test_drop_rate_conservative_vs_expected() -> None:
     # 30 / 1.5 = 20 卡(400电量) vs ceil(30 / 1.3333) = 23 卡(460电量)
     assert exp_sum.total_stamina == 400
     assert con_sum.total_stamina == 460
+
+
+def test_shortfall_items_and_total_cards_populated_across_categories() -> None:
+    """校验经验、三阶材料、丁尼、高维数据、恶名狩猎与深度追猎均填充结构化 shortfall_items 与 total_cards。"""
+    calc = CultivateCalculator()
+    resp = AvatarCalcResponse(
+        avatar_id=1091,
+        avatar_consume=[
+            MaterialItem(item_id=300003, name='资深调查员记录', count=100),  # 300,000 EXP
+            MaterialItem(item_id=10, name='丁尼', count=300_000),
+            MaterialItem(item_id=100211, name='初阶强攻认证章', count=4),
+            MaterialItem(item_id=100221, name='高阶强攻认证章', count=32),
+            MaterialItem(item_id=100231, name='先行者认证章', count=30),
+        ],
+        skill_consume=[
+            MaterialItem(item_id=100112, name='基础引燃芯片', count=25),
+            MaterialItem(item_id=100122, name='进阶引燃芯片', count=75),
+            MaterialItem(item_id=100132, name='特化引燃芯片', count=250),
+            MaterialItem(item_id=110016, name='高维数据：拟造核心', count=60),
+            MaterialItem(item_id=110501, name='浊纹晶质', count=9),
+        ],
+        weapon_consume=[
+            MaterialItem(item_id=301003, name='音擎能源模块', count=50),
+        ],
+        user_owns_materials={
+            300003: 20,   # 缺 80 个资深调查员记录 (240,000 EXP)
+            10: 50_000,   # 缺 250,000 丁尼 -> 10 卡
+            100112: 1,    # 缺 24 绿引燃芯片
+            110501: 2,    # 缺 7 周本 -> 免费 7 场 + 深度追猎 4 场
+        },
+    )
+    summary = calc.aggregate_and_plan(
+        [resp],
+        PlannerOptions(allow_deep_pursuit=True, weekly_free_hunt_quota=3),
+    )
+
+    # 1. 代理人经验
+    exp_entries = [e for e in summary.charge_plan_entries if e.mission_name == '调查专项']
+    assert len(exp_entries) >= 1
+    assert exp_entries[0].total_cards > 0
+    assert len(exp_entries[0].shortfall_items) == 1
+    assert exp_entries[0].shortfall_items[0].name == '资深调查员记录'
+    assert exp_entries[0].shortfall_items[0].lack == 80
+    assert exp_entries[0].shortfall_items[0].tier == 3
+    assert 'EXP' in exp_entries[0].shortfall_items[0].unit
+
+    # 2. 音擎经验
+    wp_exp_entries = [e for e in summary.charge_plan_entries if e.mission_name == '音擎专项']
+    assert len(wp_exp_entries) >= 1
+    assert wp_exp_entries[0].shortfall_items[0].name == '音擎能源模块'
+    assert wp_exp_entries[0].shortfall_items[0].lack == 50
+
+    # 3. 丁尼
+    denny_entries = [e for e in summary.charge_plan_entries if e.mission_name == '赏金专项']
+    assert len(denny_entries) == 1
+    assert denny_entries[0].total_cards == 10
+    assert [(i.name, i.lack, i.tier) for i in denny_entries[0].shortfall_items] == [('丁尼', 250_000, 0)]
+
+    # 4. 三阶技能芯片（拆卡多条均携带完整 3 阶结构化缺口）
+    fire_entries = [e for e in summary.charge_plan_entries if e.mission_name == '升温测试']
+    assert len(fire_entries) >= 1
+    for entry in fire_entries:
+        assert entry.total_cards > 0
+        assert [(i.name, i.lack, i.tier) for i in entry.shortfall_items] == [
+            ('基础引燃芯片', 24, 1),
+            ('进阶引燃芯片', 75, 2),
+            ('特化引燃芯片', 250, 3),
+        ]
+
+    # 5. 高维数据
+    expert_entries = [e for e in summary.charge_plan_entries if e.category_name == '专业挑战室']
+    assert len(expert_entries) == 1
+    assert expert_entries[0].total_cards == 0
+    assert [(i.name, i.lack, i.tier, i.unit) for i in expert_entries[0].shortfall_items] == [
+        ('高维数据：拟造核心', 60, 0, '5个/场')
+    ]
+
+    # 6. 恶名狩猎（每周免费 + 深度追猎）
+    assert len(summary.notorious_hunt_entries) == 1
+    nh_item = summary.notorious_hunt_entries[0].shortfall_items[0]
+    assert (nh_item.name, nh_item.lack, nh_item.tier, nh_item.unit) == ('浊纹晶质', 7, 0, '1个/场')
+
+    deep_entries = [e for e in summary.charge_plan_entries if e.category_name == '恶名狩猎']
+    assert len(deep_entries) == 1
+    deep_item = deep_entries[0].shortfall_items[0]
+    assert deep_item.name == '浊纹晶质'
+    assert deep_item.lack == 4
+    assert '7' in deep_item.unit and '3' in deep_item.unit
+

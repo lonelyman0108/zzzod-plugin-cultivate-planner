@@ -1,8 +1,15 @@
-"""新增 / 编辑代理人养成目标对话框。"""
+"""配置单个代理人培养目标的对话框。"""
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
@@ -30,11 +37,12 @@ from ..core.offline_cost import (
     resolve_effective_weapon,
     weapon_level_cap,
 )
+from .styles import BadgeLabel, get_palette
 
 WEAPON_POLICY_SHORT_LABELS: dict[WeaponPlanPolicy, str] = {
-    WeaponPlanPolicy.SIGNATURE_ONLY: '仅已持有专武（含仓库未装）',
-    WeaponPlanPolicy.SIGNATURE_OR_EQUIPPED: '优先专武，无则跟当前装备',
-    WeaponPlanPolicy.EQUIPPED_ONLY: '始终跟随当前装备',
+    WeaponPlanPolicy.SIGNATURE_ONLY: '仅已持有专属音擎（含仓库未装备）',
+    WeaponPlanPolicy.SIGNATURE_OR_EQUIPPED: '优先已持有专属音擎，未持有则采用当前装备',
+    WeaponPlanPolicy.EQUIPPED_ONLY: '始终采用当前装备音擎',
 }
 
 
@@ -59,41 +67,37 @@ class TargetEditDialog(MessageBoxBase):
         self._mapped_avatar_ids = mapped_avatar_ids or set()
         self._weapon_policy = weapon_policy
         self._strip_mindscape_bonus = strip_mindscape_bonus
+        self._fixed_avatar_id: int | None = existing.avatar_id if existing is not None else None
+        self.avatar_combo: ComboBox | None = None
 
-        title = '编辑培养目标' if existing else '添加代理人培养目标'
-        self.viewLayout.addWidget(SubtitleLabel(title, self))
+        self.viewLayout.addWidget(SubtitleLabel('配置培养目标', self))
 
-        # 1. 选择代理人
-        av_row = QHBoxLayout()
-        av_row.addWidget(BodyLabel('代理人：', self))
-        self.avatar_combo = ComboBox(self)
-        sorted_avatars = sorted(
-            avatars,
-            key=lambda a: (
-                0 if a.unlocked else 1,
-                0 if a.rarity == 'S' else 1,
-                0 if a.avatar_id in self._mapped_avatar_ids else 1,
-                -a.level,
-                a.avatar_id,
-            ),
-        )
-        for av in sorted_avatars:
-            if av.unlocked:
-                cap = avatar_level_cap(av.promotes)
-                lv_tag = 'Lv.60' if av.level >= 60 else f'Lv.{av.level}/{cap}'
-                tag = f'{lv_tag} · {av.rank}影'
-            else:
-                tag = '预告' if av.is_teaser else '未拥有'
-            boss_tag = ' · 已采核心映射' if av.avatar_id in self._mapped_avatar_ids else ''
-            self.avatar_combo.addItem(f'[{av.rarity}] {av.name} ({tag}{boss_tag})', userData=av.avatar_id)
+        # 1. 代理人信息卡（编辑已有代理人时不展示选人下拉框）
         if existing is not None:
-            for idx in range(self.avatar_combo.count()):
-                if self.avatar_combo.itemData(idx) == existing.avatar_id:
-                    self.avatar_combo.setCurrentIndex(idx)
-                    break
-            self.avatar_combo.setEnabled(False)
-        av_row.addWidget(self.avatar_combo, stretch=1)
-        self.viewLayout.addLayout(av_row)
+            self.viewLayout.addWidget(self._build_agent_summary_card(existing.avatar_id))
+        else:
+            av_row = QHBoxLayout()
+            av_row.addWidget(BodyLabel('代理人：', self))
+            self.avatar_combo = ComboBox(self)
+            sorted_avatars = sorted(
+                avatars,
+                key=lambda a: (
+                    0 if a.unlocked else 1,
+                    0 if a.rarity == 'S' else 1,
+                    -a.level,
+                    a.avatar_id,
+                ),
+            )
+            for av in sorted_avatars:
+                if av.unlocked:
+                    cap = avatar_level_cap(av.promotes)
+                    lv_tag = 'Lv.60' if av.level >= 60 else f'Lv.{av.level}/{cap}'
+                    tag = f'{lv_tag} · {av.rank}影'
+                else:
+                    tag = '预告' if av.is_teaser else '未拥有'
+                self.avatar_combo.addItem(f'[{av.rarity}] {av.name} ({tag})', userData=av.avatar_id)
+            av_row.addWidget(self.avatar_combo, stretch=1)
+            self.viewLayout.addLayout(av_row)
 
         self.current_info_label = CaptionLabel('', self)
         self.current_info_label.setWordWrap(True)
@@ -105,18 +109,20 @@ class TargetEditDialog(MessageBoxBase):
 
         # 2. 快捷预设
         preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
         preset_row.addWidget(CaptionLabel('目标预设：', self))
         for label, lv, sk, core, wlv in (
-            ('60+核心F+技11', 60, 11, 7, 60),
-            ('满配 60+F+12', 60, 12, 7, 60),
-            ('过渡 60+F+9', 60, 9, 7, 60),
-            ('仅拉 60+核心F', 60, 1, 7, 60),
+            ('60级 / 核心F / 技能11', 60, 11, 7, 60),
+            ('60级 / 核心F / 技能12', 60, 12, 7, 60),
+            ('60级 / 核心F / 技能9', 60, 9, 7, 60),
+            ('60级 / 核心F（不升普通技）', 60, 1, 7, 60),
         ):
             btn = PushButton(label, self)
             btn.clicked.connect(
                 lambda _checked=False, lv=lv, sk=sk, core=core, wlv=wlv: self._apply_preset(lv, sk, core, wlv)
             )
             preset_row.addWidget(btn)
+        preset_row.addStretch(1)
         self.viewLayout.addLayout(preset_row)
 
         # 3. 目标等级 + 核心技 + 5 项普通技
@@ -178,20 +184,83 @@ class TargetEditDialog(MessageBoxBase):
         )
 
         self.include_weapon_cb.stateChanged.connect(self._on_weapon_toggle)
-        self.avatar_combo.currentIndexChanged.connect(self._on_avatar_changed)
+        if self.avatar_combo is not None:
+            self.avatar_combo.currentIndexChanged.connect(self._on_avatar_changed)
         self.weapon_combo.currentIndexChanged.connect(self._refresh_weapon_preview)
+        self.weapon_level_spin.valueChanged.connect(self._refresh_weapon_preview)
         self._on_weapon_toggle()
         self._refresh_current_info()
 
         self.yesButton.setText('保存目标')
         self.cancelButton.setText('取消')
-        self.widget.setMinimumWidth(560)
+        self.widget.setMinimumWidth(620)
+
+    def _build_agent_summary_card(self, avatar_id: int) -> QFrame:
+        pal = get_palette()
+        av = self._avatar_by_id.get(avatar_id)
+        card = QFrame(self)
+        card.setObjectName('targetDialogAgentCard')
+        card.setStyleSheet(
+            f'QFrame#targetDialogAgentCard {{'
+            f' background-color: {pal.subtle_bg};'
+            f' border: 1px solid {pal.subtle_border};'
+            f' border-radius: 8px;'
+            f'}}'
+        )
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        rarity = av.rarity if av and av.rarity else '?'
+        name = (av.name if av else '') or (self._existing.avatar_name if self._existing else f'代理人#{avatar_id}')
+        top.addWidget(BadgeLabel(rarity, tone='gold' if rarity == 'S' else 'purple', compact=True, parent=card))
+
+        name_lbl = QLabel(name, card)
+        name_lbl.setStyleSheet(
+            f'color: {pal.text_primary}; font-size: 15px; font-weight: 700; background: transparent; border: none;'
+        )
+        top.addWidget(name_lbl)
+
+        if av and av.unlocked:
+            top.addWidget(BadgeLabel(f'{av.rank}影', tone='muted', compact=True, parent=card))
+            cap = avatar_level_cap(av.promotes)
+            lv_txt = 'Lv.60 满级' if av.level >= 60 else (
+                f'Lv.{av.level}/{cap} 待突破' if av.level == cap else f'Lv.{av.level}/{cap}'
+            )
+            lv_tone = 'green' if av.level >= 60 else ('amber' if av.level == cap else 'blue')
+            top.addWidget(BadgeLabel(lv_txt, tone=lv_tone, compact=True, parent=card))
+            core_lv = CORE_SKILL_LABELS.get(av.skills.get(SkillType.CORE.value, 1), '0')
+            top.addWidget(BadgeLabel(f'核心技 {core_lv}', tone='cyan', compact=True, parent=card))
+        else:
+            top.addWidget(BadgeLabel('预告' if (av and av.is_teaser) else '未拥有', tone='muted', compact=True, parent=card))
+
+        top.addStretch(1)
+        mapped = avatar_id in self._mapped_avatar_ids
+        top.addWidget(
+            BadgeLabel(
+                '核心映射已采集' if mapped else '未采集核心映射',
+                tone='green' if mapped else 'amber',
+                compact=True,
+                parent=card,
+            )
+        )
+        outer.addLayout(top)
+        return card
+
+    def _current_avatar_id(self) -> int:
+        if self._fixed_avatar_id is not None:
+            return self._fixed_avatar_id
+        if self.avatar_combo is not None and self.avatar_combo.currentData() is not None:
+            return int(self.avatar_combo.currentData())
+        return self._avatars[0].avatar_id if self._avatars else 0
 
     def _rebuild_weapon_combo(self, selected_wid: int | None) -> None:
-        aid = self.avatar_combo.currentData()
+        aid = self._current_avatar_id()
         av = self._avatar_by_id.get(aid)
         sig_id = av.signature_weapon_id if av else 0
-        policy_txt = WEAPON_POLICY_SHORT_LABELS.get(self._weapon_policy, '仅已持有专武')
+        policy_txt = WEAPON_POLICY_SHORT_LABELS.get(self._weapon_policy, '仅已持有专属音擎')
 
         self.weapon_combo.blockSignals(True)
         self.weapon_combo.clear()
@@ -207,7 +276,7 @@ class TargetEditDialog(MessageBoxBase):
             ),
         )
         for wid, (winfo, owned_list) in sorted_weapons:
-            sig_tag = '[专武] ' if (sig_id and wid == sig_id) else ''
+            sig_tag = '[专属音擎] ' if (sig_id and wid == sig_id) else ''
             if owned_list:
                 best_lv, best_prom = max(owned_list, key=lambda x: (x[0], x[1]))
                 cap = weapon_level_cap(best_prom)
@@ -237,7 +306,7 @@ class TargetEditDialog(MessageBoxBase):
         self._refresh_weapon_preview()
 
     def _refresh_current_info(self) -> None:
-        aid = self.avatar_combo.currentData()
+        aid = self._current_avatar_id()
         av = self._avatar_by_id.get(aid)
         if av is None:
             self.current_info_label.setText('')
@@ -247,24 +316,21 @@ class TargetEditDialog(MessageBoxBase):
         base_skills = get_agent_base_skills(av, strip_mindscape_bonus=self._strip_mindscape_bonus)
         for st, lbl in self.skill_labels.items():
             cur_sk = base_skills.get(st, 1)
-            lbl.setText(f'{SKILL_TYPE_LABELS[st]} (现Lv.{cur_sk})')
+            lbl.setText(f'{SKILL_TYPE_LABELS[st]} (现 Lv.{cur_sk})')
 
-        mapped_str = '核心材料映射：已采集' if av.avatar_id in self._mapped_avatar_ids else '核心材料映射：未采集（如需升核心请于脚本中勾选采集）'
+        mapped_str = (
+            '核心材料映射：已采集'
+            if av.avatar_id in self._mapped_avatar_ids
+            else '核心材料映射：未采集（请在浏览器采集器中重新执行全量采集）'
+        )
         if not av.unlocked:
-            self.current_info_label.setText(f'当前未拥有：按 Lv.1 初始练度预估全套材料 | {mapped_str}')
+            self.current_info_label.setText(f'当前未拥有：按 Lv.1 初始练度估算全套材料 · {mapped_str}')
         else:
-            cap = avatar_level_cap(av.promotes)
-            lv_desc = 'Lv.60（满级）' if av.level >= 60 else (
-                f'Lv.{av.level}/{cap}（待突破）' if av.level == cap else f'Lv.{av.level}/{cap}'
-            )
-            core_lv = CORE_SKILL_LABELS.get(av.skills.get(SkillType.CORE.value, 1), '0')
-            self.current_info_label.setText(
-                f'当前练度：{lv_desc} | 影画 {av.rank} | 核心技 {core_lv} | {mapped_str}'
-            )
+            self.current_info_label.setText(mapped_str)
         self._refresh_weapon_preview()
 
     def _refresh_weapon_preview(self) -> None:
-        aid = self.avatar_combo.currentData()
+        aid = self._current_avatar_id()
         av = self._avatar_by_id.get(aid)
         if av is None:
             self.weapon_status_label.setText('')
@@ -283,13 +349,13 @@ class TargetEditDialog(MessageBoxBase):
             weapon_policy=self._weapon_policy,
         )
         if resolved.weapon_id is None:
-            sig_tip = f'（专武「{resolved.signature_name}」未持有）' if resolved.signature_name else ''
-            self.weapon_status_label.setText(f'生效音擎：{resolved.status_label}{sig_tip}')
+            sig_tip = f'（专属音擎「{resolved.signature_name}」未持有）' if resolved.signature_name else ''
+            self.weapon_status_label.setText(f'当前生效音擎：{resolved.status_label}{sig_tip}')
         else:
             cap = weapon_level_cap(resolved.current_promotes)
             cur_txt = 'Lv.60' if resolved.current_level >= 60 else f'Lv.{resolved.current_level}/{cap}'
             self.weapon_status_label.setText(
-                f'生效音擎：{resolved.name} [{resolved.status_label}] 当前 {cur_txt} → 目标 Lv.{self.weapon_level_spin.value()}'
+                f'当前生效音擎：{resolved.name} [{resolved.status_label}] · 当前 {cur_txt} → 目标 Lv.{self.weapon_level_spin.value()}'
             )
 
     def _apply_preset(self, lv: int, sk: int, core: int, wlv: int) -> None:
@@ -301,7 +367,7 @@ class TargetEditDialog(MessageBoxBase):
         self._refresh_weapon_preview()
 
     def build_target(self) -> CultivateTarget:
-        aid = int(self.avatar_combo.currentData())
+        aid = self._current_avatar_id()
         av = self._avatar_by_id.get(aid)
         skills: dict[int, int] = {
             st: int(sp.value()) for st, sp in self.skill_spins.items()

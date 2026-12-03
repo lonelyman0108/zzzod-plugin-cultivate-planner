@@ -254,6 +254,16 @@ class MaterialShortfall:
 
 
 @dataclass
+class ShortfallBadgeItem:
+    """单个副本条目的结构化材料缺口项（用于 UI 彩色品阶徽章渲染）。"""
+
+    name: str
+    lack: int
+    tier: int = 0   # 0=通用/不分阶, 1=绿, 2=蓝, 3=紫
+    unit: str = ''  # 辅助说明，如 '5个/场'、'约 120,000 EXP' 等
+
+
+@dataclass
 class DungeonFarmEntry:
     """换算后的单个 OneDragon 副本刷取条目（可直接转为 ChargePlanItem）。"""
 
@@ -268,6 +278,8 @@ class DungeonFarmEntry:
     material_label: str = ''
     lack_summary: str = ''
     priority: int = 100
+    shortfall_items: list[ShortfallBadgeItem] = field(default_factory=list)
+    total_cards: int = 0
 
 
 @dataclass
