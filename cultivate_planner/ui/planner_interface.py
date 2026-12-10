@@ -70,9 +70,11 @@ from ..bridge.state_store import InstancePlannerState, PlannerStateStore
 from ..config import CultivatePlannerConfig
 from ..core.material_map import MaterialDungeonRegistry
 from ..core.models import (
+    COMBAT_SIM_STAMINA_PER_CARD,
     CORE_SKILL_LABELS,
     NORMAL_SKILL_TYPES,
     AgentPlanStage,
+    CardSplitStrategy,
     CommonResourcePriority,
     CultivateTarget,
     DeepPursuitScope,
@@ -87,6 +89,7 @@ from ..core.models import (
     SkillType,
     SynthesisMode,
     WeaponPlanPolicy,
+    resolve_max_cards_per_run,
 )
 from ..core.offline_cost import (
     avatar_level_cap,
@@ -201,6 +204,24 @@ DEEP_PURSUIT_LABELS: dict[str, str] = {
     DeepPursuitScope.FIRST_AGENT.value: '深度追猎：仅首位待培养代理人',
     DeepPursuitScope.ALL_AGENTS.value: '深度追猎：全部已勾选代理人',
 }
+
+CARD_SPLIT_STRATEGY_OPTIONS: tuple[tuple[str, str], ...] = (
+    ('自动匹配每日电量（推荐）', CardSplitStrategy.AUTO_DAILY.value),
+    ('固定 4 卡（80 电量/场 · 整除 240/320）', CardSplitStrategy.FIXED_4.value),
+    ('固定 3 卡（60 电量/场 · 整除 240/300）', CardSplitStrategy.FIXED_3.value),
+    ('固定 2 卡（40 电量/场 · 对齐专业挑战）', CardSplitStrategy.FIXED_2.value),
+    ('固定 1 卡（20 电量/场 · 零余留）', CardSplitStrategy.FIXED_1.value),
+    ('固定 5 卡（100 电量/场 · 场次最少）', CardSplitStrategy.FIXED_5.value),
+)
+
+CARD_SPLIT_QUICK_OPTIONS: tuple[tuple[str, str], ...] = (
+    ('自动匹配每日电量', CardSplitStrategy.AUTO_DAILY.value),
+    ('固定 4 卡 (80 电量)', CardSplitStrategy.FIXED_4.value),
+    ('固定 3 卡 (60 电量)', CardSplitStrategy.FIXED_3.value),
+    ('固定 2 卡 (40 电量)', CardSplitStrategy.FIXED_2.value),
+    ('固定 1 卡 (20 电量)', CardSplitStrategy.FIXED_1.value),
+    ('固定 5 卡 (100 电量)', CardSplitStrategy.FIXED_5.value),
+)
 
 CHARGE_PLAN_SOFT_LIMIT = 30
 DEFERRED_STAGE_KEY = 'deferred_common'
@@ -420,6 +441,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._dividers: list[QFrame] = []
         self._theme_connected: bool = False
         self._daily_reset_warning_active: bool = False
+        self._loaded_instance_idx: int | None = None
+        self._loaded_snapshot_mtime_ns: int | None = None
+        self._snapshot_load_error: str = ''
 
     # ─── 顶层布局构建 ─────────────────────────────────────────
 
@@ -787,6 +811,18 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self.plan_filter_pills[key] = pill
             bar.addWidget(pill)
 
+        div_plan_card = make_vdivider(card, height=20)
+        self._dividers.append(div_plan_card)
+        bar.addWidget(div_plan_card)
+
+        bar.addWidget(CaptionLabel('模拟室拆卡：', card))
+        self.card_split_quick_combo = ComboBox(card)
+        for lbl, val in CARD_SPLIT_QUICK_OPTIONS:
+            self.card_split_quick_combo.addItem(lbl, userData=val)
+        self.card_split_quick_combo.setMinimumWidth(182)
+        self.card_split_quick_combo.currentIndexChanged.connect(self._on_quick_card_split_changed)
+        bar.addWidget(self.card_split_quick_combo)
+
         bar.addStretch(1)
 
         self.recalc_btn = PushButton(FluentIcon.SYNC, '重新核算', card)
@@ -819,7 +855,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         self.plan_table.setColumnWidth(1, 200)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.plan_table.setColumnWidth(2, 186)
+        self.plan_table.setColumnWidth(2, 196)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         self.plan_table.setColumnWidth(3, 116)
         hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
@@ -955,25 +991,48 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.weapon_policy_combo.setMinimumWidth(280)
         g1.addWidget(self.weapon_policy_combo, 1, 1)
 
-        g1.addWidget(self._make_setting_label('每日估算电量：', calc_card), 1, 3)
+        g1.addWidget(self._make_setting_label('三阶材料折算：', calc_card), 1, 3)
+        self.synth_combo = ComboBox(calc_card)
+        self.synth_combo.addItem('保守单向 3 合 1（高阶不反拆）', userData=SynthesisMode.CONSERVATIVE_UP.value)
+        self.synth_combo.addItem('官方双向折算（按 1:3:9 等效合算）', userData=SynthesisMode.BIDIRECTIONAL.value)
+        g1.addWidget(self.synth_combo, 1, 4)
+
+        g1.addWidget(self._make_setting_label('掉落率基准：', calc_card), 2, 0)
+        self.drop_combo = ComboBox(calc_card)
+        self.drop_combo.addItem('期望中值（推荐）', userData=DropRateMode.EXPECTED.value)
+        self.drop_combo.addItem('保守下界（按最低掉落区间估算）', userData=DropRateMode.CONSERVATIVE.value)
+        self.drop_combo.setMinimumWidth(280)
+        g1.addWidget(self.drop_combo, 2, 1)
+
+        g1.addWidget(self._make_setting_label('每日估算电量：', calc_card), 2, 3)
         self.daily_stamina_spin = SpinBox(calc_card)
         self.daily_stamina_spin.setRange(60, 1000)
         self.daily_stamina_spin.setSingleStep(20)
         self.daily_stamina_spin.setValue(240)
-        g1.addWidget(self.daily_stamina_spin, 1, 4)
+        g1.addWidget(self.daily_stamina_spin, 2, 4)
 
-        g1.addWidget(self._make_setting_label('三阶材料折算：', calc_card), 2, 0)
-        self.synth_combo = ComboBox(calc_card)
-        self.synth_combo.addItem('保守单向 3 合 1（高阶不反拆）', userData=SynthesisMode.CONSERVATIVE_UP.value)
-        self.synth_combo.addItem('官方双向折算（按 1:3:9 等效合算）', userData=SynthesisMode.BIDIRECTIONAL.value)
-        self.synth_combo.setMinimumWidth(280)
-        g1.addWidget(self.synth_combo, 2, 1)
+        g1.addWidget(self._make_setting_label('模拟室拆卡：', calc_card), 3, 0)
+        self.card_split_combo = ComboBox(calc_card)
+        for lbl, val in CARD_SPLIT_STRATEGY_OPTIONS:
+            self.card_split_combo.addItem(lbl, userData=val)
+        self.card_split_combo.setMinimumWidth(280)
+        g1.addWidget(self.card_split_combo, 3, 1)
 
-        g1.addWidget(self._make_setting_label('掉落率基准：', calc_card), 2, 3)
-        self.drop_combo = ComboBox(calc_card)
-        self.drop_combo.addItem('期望中值（推荐）', userData=DropRateMode.EXPECTED.value)
-        self.drop_combo.addItem('保守下界（按最低掉落区间估算）', userData=DropRateMode.CONSERVATIVE.value)
-        g1.addWidget(self.drop_combo, 2, 4)
+        g1.addWidget(self._make_setting_label('当前拆卡效果：', calc_card), 3, 3)
+        split_status_wrap = QWidget(calc_card)
+        split_status_wrap.setStyleSheet('background: transparent; border: none;')
+        split_status_lay = QHBoxLayout(split_status_wrap)
+        split_status_lay.setContentsMargins(0, 0, 0, 0)
+        split_status_lay.setSpacing(6)
+        self.card_split_status_badge = BadgeLabel(
+            '4 卡/场（80 电量）· 每日 3 场零余留',
+            tone='green',
+            compact=False,
+            parent=split_status_wrap,
+        )
+        split_status_lay.addWidget(self.card_split_status_badge)
+        split_status_lay.addStretch(1)
+        g1.addWidget(split_status_wrap, 3, 4)
 
         cv.addLayout(g1)
 
@@ -983,6 +1042,13 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         self.common_priority_hint_label.setWordWrap(True)
         cv.addWidget(self.common_priority_hint_label)
+
+        self.card_split_hint_label = CaptionLabel(
+            '实战模拟室单卡消耗 20 电量；每日估算电量可按自然满体 240、含浓缩咖啡 300 或含汀曼特调 320 设置，自动模式将选取可整除每日电量的最大卡数。',
+            calc_card,
+        )
+        self.card_split_hint_label.setWordWrap(True)
+        cv.addWidget(self.card_split_hint_label)
 
         calc_div = make_hdivider(calc_card)
         self._dividers.append(calc_div)
@@ -1092,6 +1158,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.schedule_mode_combo.currentIndexChanged.connect(self._on_settings_schedule_mode_changed)
         self.common_priority_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.weapon_policy_combo.currentIndexChanged.connect(self._on_settings_weapon_policy_changed)
+        self.card_split_combo.currentIndexChanged.connect(self._on_settings_card_split_changed)
         self.synth_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.drop_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.write_mode_combo.currentIndexChanged.connect(self._on_strategy_changed)
@@ -1114,6 +1181,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
     def _on_theme_changed(self) -> None:
         self.status_badge.refresh_theme()
+        self.card_split_status_badge.refresh_theme()
         self.inventory_strip.refresh_theme()
         for tile in (self.kpi_stamina, self.kpi_targets, self.kpi_charge, self.kpi_hunt):
             tile.refresh_theme()
@@ -1166,8 +1234,14 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
     def _get_store(self) -> PlannerStateStore:
         if self._store is None:
-            data_dir = self.ctx.get_plugin_data_dir(const.APP_ID)
-            self._store = PlannerStateStore(Path(data_dir))
+            getter = getattr(self.ctx, 'get_plugin_data_dir', None)
+            if callable(getter):
+                data_dir = Path(getter(const.APP_ID))
+            else:
+                from one_dragon.utils import os_utils
+
+                data_dir = Path(os_utils.get_path_under_work_dir('plugin_data', const.APP_ID))
+            self._store = PlannerStateStore(data_dir)
         return self._store
 
     def _current_weapon_policy(self) -> WeaponPlanPolicy:
@@ -1203,6 +1277,33 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         ):
             return DeepPursuitScope.DISABLED
         return scope
+
+    def _current_card_split_strategy(self) -> CardSplitStrategy:
+        raw = str(self.card_split_combo.currentData() or CardSplitStrategy.AUTO_DAILY.value)
+        if raw in (m.value for m in CardSplitStrategy):
+            return CardSplitStrategy(raw)
+        return CardSplitStrategy.AUTO_DAILY
+
+    def _resolved_card_split_info(self) -> tuple[int, int, int, int]:
+        """返回当前生效的 `(单场卡数, 单场耗电, 每日完整场数, 每日余留电量)`。"""
+        daily = max(COMBAT_SIM_STAMINA_PER_CARD, int(self.daily_stamina_spin.value()))
+        cards = resolve_max_cards_per_run(self._current_card_split_strategy(), daily)
+        cost = cards * COMBAT_SIM_STAMINA_PER_CARD
+        runs, remainder = divmod(daily, cost)
+        return cards, cost, runs, remainder
+
+    def _refresh_card_split_status(self) -> None:
+        cards, cost, runs, remainder = self._resolved_card_split_info()
+        daily = int(self.daily_stamina_spin.value())
+        if remainder == 0:
+            text = f'{cards} 卡/场（{cost} 电量）· 每日 {runs} 场零余留'
+            tone = 'green'
+        else:
+            text = f'{cards} 卡/场（{cost} 电量）· 每日余留 {remainder} 电量'
+            tone = 'amber'
+        self.card_split_status_badge.setText(text)
+        self.card_split_status_badge.set_tone(tone)
+        self.card_split_quick_combo.setToolTip(f'按每日 {daily} 电量核算：{text}')
 
     def _is_priority_workbench_active(self) -> bool:
         return (
@@ -1244,6 +1345,18 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.priority_summary_strip.setVisible(is_sequential)
         self.target_view_stack.setCurrentIndex(1 if self._is_priority_workbench_active() else 0)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._init:
+            self.on_interface_shown()
+            return
+        if self._loading_ui:
+            return
+        idx = self.ctx.current_instance_idx
+        mtime_ns = self._get_store().snapshot_mtime_ns(idx)
+        if idx != self._loaded_instance_idx or mtime_ns != self._loaded_snapshot_mtime_ns:
+            self._load_config_and_state()
+
     def on_interface_shown(self) -> None:
         VerticalScrollInterface.on_interface_shown(self)
         self._load_config_and_state()
@@ -1260,6 +1373,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             store = self._get_store()
             self._state = store.load(idx)
             self._snapshot = store.load_snapshot(idx)
+            self._snapshot_load_error = store.last_snapshot_error
+            self._loaded_instance_idx = idx
+            self._loaded_snapshot_mtime_ns = store.snapshot_mtime_ns(idx)
             self._populate_team_combo()
 
             self._set_combo_by_data(self.schedule_mode_combo, self._config.schedule_mode)
@@ -1267,6 +1383,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._set_combo_by_data(self.common_priority_combo, self._config.common_resource_priority)
             self._set_combo_by_data(self.weapon_policy_combo, self._config.weapon_policy)
             self._set_combo_by_data(self.weapon_policy_quick_combo, self._config.weapon_policy)
+            self._set_combo_by_data(self.card_split_combo, self._config.card_split_strategy)
+            self._set_combo_by_data(self.card_split_quick_combo, self._config.card_split_strategy)
             self._set_combo_by_data(self.synth_combo, self._config.synthesis_mode)
             self._set_combo_by_data(self.drop_combo, self._config.drop_rate_mode)
             self._set_combo_by_data(self.write_mode_combo, self._config.write_mode)
@@ -1285,6 +1403,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 self._sync_targets_from_snapshot(self._snapshot)
 
             self._refresh_snapshot_banner()
+            self._refresh_card_split_status()
             self._refresh_active_target_view(preserve_scroll=False)
             self._refresh_plan_meta()
         finally:
@@ -1318,6 +1437,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._config.weapon_policy = str(
             self.weapon_policy_combo.currentData() or WeaponPlanPolicy.SIGNATURE_ONLY.value
         )
+        self._config.card_split_strategy = self._current_card_split_strategy().value
         self._config.synthesis_mode = str(self.synth_combo.currentData() or SynthesisMode.CONSERVATIVE_UP.value)
         self._config.drop_rate_mode = str(self.drop_combo.currentData() or DropRateMode.EXPECTED.value)
         self._config.write_mode = str(self.write_mode_combo.currentData() or PlanWriteMode.MANAGED_REPLACE.value)
@@ -1381,10 +1501,35 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         if self._snapshot is not None:
             self.recalculate_from_snapshot()
 
+    def _apply_card_split_change(self, val: Any, *, from_quick: bool) -> None:
+        if self._loading_ui:
+            return
+        self._loading_ui = True
+        try:
+            if from_quick:
+                self._set_combo_by_data(self.card_split_combo, val)
+            else:
+                self._set_combo_by_data(self.card_split_quick_combo, val)
+        finally:
+            self._loading_ui = False
+
+        self._save_strategy_config()
+        self._refresh_card_split_status()
+        self._refresh_plan_meta()
+        if self._snapshot is not None:
+            self.recalculate_from_snapshot()
+
+    def _on_quick_card_split_changed(self) -> None:
+        self._apply_card_split_change(self.card_split_quick_combo.currentData(), from_quick=True)
+
+    def _on_settings_card_split_changed(self) -> None:
+        self._apply_card_split_change(self.card_split_combo.currentData(), from_quick=False)
+
     def _on_strategy_changed(self) -> None:
         if self._loading_ui:
             return
         self._save_strategy_config()
+        self._refresh_card_split_status()
         self._refresh_plan_meta()
         if self._snapshot is not None:
             self.recalculate_from_snapshot()
@@ -1467,6 +1612,12 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._current_deep_pursuit_scope().value,
             '恶名狩猎仅使用每周免费额度',
         )
+        cards, cost, _runs, remainder = self._resolved_card_split_info()
+        daily = int(self.daily_stamina_spin.value())
+        if remainder == 0:
+            card_txt = f'模拟室：{cards} 卡/场（{cost} 电量）'
+        else:
+            card_txt = f'模拟室：{cards} 卡/场（{cost} 电量，按 {daily} 估算每日余 {remainder}）'
 
         summary = self._last_summary
         if summary is not None and (summary.charge_plan_entries or summary.notorious_hunt_entries):
@@ -1484,7 +1635,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         else:
             prefix = ''
         self.plan_meta_label.setText(
-            f'{prefix}{sched_txt} · 写入模式：{wm} · {team_txt} · 恶名狩猎第 {buff_num} BUFF · {dp_txt}'
+            f'{prefix}{sched_txt} · {card_txt} · 写入模式：{wm} · {team_txt} · 恶名狩猎第 {buff_num} BUFF · {dp_txt}'
         )
 
     # ─── 快照导入与全量代理人同步 ─────────────────────────────
@@ -1503,7 +1654,15 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.import_snapshot(snap)
 
     def _on_open_import_dialog(self) -> None:
-        dlg = SnapshotImportDialog(parent=self.window())
+        idx = self.ctx.current_instance_idx
+        store = self._get_store()
+        last_json = store.load_snapshot_raw_text(idx)
+        last_summary = self.status_badge.text() if self._snapshot is not None else ''
+        dlg = SnapshotImportDialog(
+            parent=self.window(),
+            last_json=last_json,
+            last_summary=last_summary,
+        )
         if dlg.exec() and dlg.parsed_snapshot is not None:
             self.import_snapshot(dlg.parsed_snapshot)
 
@@ -1580,7 +1739,12 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         idx = self.ctx.current_instance_idx
         store = self._get_store()
         self._snapshot = snapshot
-        store.save_snapshot(idx, snapshot)
+        self._snapshot_load_error = ''
+        save_error = ''
+        try:
+            store.save_snapshot(idx, snapshot)
+        except OSError as exc:
+            save_error = f'快照文件写入失败（重启后可能无法自动恢复）：{exc}'
 
         if snapshot.role is not None:
             self._state.set_game_role(snapshot.role)
@@ -1595,15 +1759,27 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 self._config.weapon_policy = snapshot.weapon_policy
 
         self._sync_targets_from_snapshot(snapshot)
-        store.save(idx, self._state)
+        try:
+            store.save(idx, self._state)
+        except OSError as exc:
+            if not save_error:
+                save_error = f'插件状态文件写入失败（重启后可能无法自动恢复）：{exc}'
+
+        self._loaded_instance_idx = idx
+        self._loaded_snapshot_mtime_ns = store.snapshot_mtime_ns(idx)
 
         self._refresh_snapshot_banner()
         self._refresh_active_target_view(preserve_scroll=False)
         self.recalculate_from_snapshot()
         unlocked_cnt = sum(1 for a in snapshot.avatars if a.unlocked)
-        self._notify_success(
-            f'快照导入完成：已加载 {unlocked_cnt} 位已拥有代理人（总计 {len(snapshot.avatars)} 位）与 {len(snapshot.inventory_by_name)} 项背包库存。'
-        )
+        if save_error:
+            self._snapshot_load_error = save_error
+            self._refresh_notice_banner()
+            self._notify_error(save_error)
+        else:
+            self._notify_success(
+                f'快照导入完成：已加载 {unlocked_cnt} 位已拥有代理人（总计 {len(snapshot.avatars)} 位）与 {len(snapshot.inventory_by_name)} 项背包库存。'
+            )
 
     # ─── 顺位队列管理与工作台交互 ─────────────────────────────
 
@@ -2506,6 +2682,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
     def _refresh_notice_banner(self, *, charge_cfg: Any = None) -> None:
         summary = self._last_summary or PlanCalculationSummary()
         notice_lines: list[str] = []
+        if self._snapshot_load_error:
+            notice_lines.append(self._snapshot_load_error)
         if summary.special_materials:
             sp_txt = '、'.join(f'{m.name} ×{m.lack}' for m in summary.special_materials)
             notice_lines.append(f'非副本特殊材料缺口：{sp_txt}（需通过活动、商店或丽都城募获取）')

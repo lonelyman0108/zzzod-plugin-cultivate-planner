@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import sys
 from collections.abc import Iterable
@@ -18,6 +19,29 @@ from pathlib import Path
 
 from ..core.models import CultivateTarget, GameRole, ServerRegion
 from ..core.snapshot import CultivateSnapshot
+
+_logger = logging.getLogger(__name__)
+
+
+def _atomic_write_text(path: Path, content: str, *, private: bool = False) -> Path:
+    """安全落盘 UTF-8 文本：优先同目录临时文件原子替换，Windows 遇短暂占用时自动回退直接覆写。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    tmp.write_text(content, encoding='utf-8')
+    if private and sys.platform != 'win32':
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+    try:
+        tmp.replace(path)
+    except PermissionError:
+        path.write_text(content, encoding='utf-8')
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return path
 
 
 def _dpapi_protect(plaintext: str) -> str:
@@ -205,6 +229,8 @@ class PlannerStateStore:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.last_snapshot_error: str = ''
+        self.last_state_error: str = ''
 
     @property
     def custom_material_map_file(self) -> Path:
@@ -216,29 +242,56 @@ class PlannerStateStore:
     def _snapshot_file(self, instance_idx: int) -> Path:
         return self.data_dir / f'snapshot_{instance_idx:02d}.json'
 
+    def snapshot_file(self, instance_idx: int) -> Path:
+        """返回指定实例对应的持久化快照文件路径。"""
+        return self._snapshot_file(instance_idx)
+
+    def has_snapshot(self, instance_idx: int) -> bool:
+        return self._snapshot_file(instance_idx).exists()
+
+    def snapshot_mtime_ns(self, instance_idx: int) -> int | None:
+        path = self._snapshot_file(instance_idx)
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def load_snapshot_raw_text(self, instance_idx: int) -> str:
+        path = self._snapshot_file(instance_idx)
+        if not path.exists():
+            return ''
+        try:
+            return path.read_text(encoding='utf-8-sig')
+        except OSError:
+            return ''
+
     def load_snapshot(self, instance_idx: int) -> CultivateSnapshot | None:
+        self.last_snapshot_error = ''
         path = self._snapshot_file(instance_idx)
         if not path.exists():
             return None
         try:
-            return CultivateSnapshot.from_json_text(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+            return CultivateSnapshot.from_json_text(path.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, TypeError) as exc:
+            self.last_snapshot_error = f'读取上次导入的快照文件（{path.name}）失败：{exc}'
+            _logger.warning('%s', self.last_snapshot_error)
             return None
 
     def save_snapshot(self, instance_idx: int, snapshot: CultivateSnapshot) -> Path:
         path = self._snapshot_file(instance_idx)
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2), encoding='utf-8')
-        tmp.replace(path)
-        return path
+        content = json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2)
+        return _atomic_write_text(path, content, private=False)
 
     def load(self, instance_idx: int) -> InstancePlannerState:
+        self.last_state_error = ''
         path = self._state_file(instance_idx)
         if not path.exists():
             return InstancePlannerState()
         try:
-            raw = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, json.JSONDecodeError, ValueError):
+            raw = json.loads(path.read_text(encoding='utf-8-sig'))
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            self.last_state_error = f'读取插件状态文件（{path.name}）失败：{exc}'
+            _logger.warning('%s', self.last_state_error)
             return InstancePlannerState()
 
         targets = [
@@ -290,12 +343,5 @@ class PlannerStateStore:
             'last_sync_at': state.last_sync_at,
             'last_written_snapshot_at': state.last_written_snapshot_at,
         }
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
-        if sys.platform != 'win32':
-            try:
-                os.chmod(tmp, 0o600)
-            except OSError:
-                pass
-        tmp.replace(path)
-        return path
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
+        return _atomic_write_text(path, content, private=True)

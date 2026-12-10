@@ -105,6 +105,52 @@ class DeepPursuitScope(str, Enum):
     ALL_AGENTS = 'all_agents'    # 全部已勾选代理人
 
 
+class CardSplitStrategy(str, Enum):
+    """实战模拟室单场怪物卡拆分策略（单卡固定消耗 20 电量）。"""
+
+    AUTO_DAILY = 'auto_daily'  # 按每日估算电量自动选取最大可整除卡数（240/320->4卡，300->5卡）
+    FIXED_4 = 'fixed_4'        # 固定 4 卡（80 电量/场，整除 240 / 320）
+    FIXED_3 = 'fixed_3'        # 固定 3 卡（60 电量/场，整除 240 / 300）
+    FIXED_2 = 'fixed_2'        # 固定 2 卡（40 电量/场，对齐专业挑战室）
+    FIXED_1 = 'fixed_1'        # 固定 1 卡（20 电量/场，零余留）
+    FIXED_5 = 'fixed_5'        # 固定 5 卡（100 电量/场，场次最少）
+
+
+COMBAT_SIM_STAMINA_PER_CARD = 20
+
+_FIXED_CARD_LIMITS: dict[CardSplitStrategy, int] = {
+    CardSplitStrategy.FIXED_1: 1,
+    CardSplitStrategy.FIXED_2: 2,
+    CardSplitStrategy.FIXED_3: 3,
+    CardSplitStrategy.FIXED_4: 4,
+    CardSplitStrategy.FIXED_5: 5,
+}
+
+
+def resolve_max_cards_per_run(
+    strategy: CardSplitStrategy = CardSplitStrategy.AUTO_DAILY,
+    daily_stamina: int = 240,
+) -> int:
+    """根据拆卡策略与每日估算电量解析实战模拟室单场最大卡数（1~5）。
+
+    AUTO_DAILY 按每日可用卡数 `daily_stamina // 20` 选取最大可整除的卡数 `k ∈ {5, 4, 3, 2, 1}`：
+      - 240 电量（12 卡，自然满体）     -> 4 卡（80 电量/场，3 场正好耗尽 240）
+      - 320 电量（16 卡，含汀曼特调+80） -> 4 卡（80 电量/场，4 场正好耗尽 320）
+      - 300 电量（15 卡，含浓缩咖啡+60） -> 5 卡（100 电量/场，3 场正好耗尽 300）
+      - 180 电量（9 卡）                -> 3 卡（60 电量/场，3 场正好耗尽 180）
+      - 280 电量（14 卡）               -> 2 卡（40 电量/场，7 场正好耗尽 280）
+      - 220 / 260 等质数卡数            -> 1 卡（20 电量/场，精确零余留）
+    """
+    fixed = _FIXED_CARD_LIMITS.get(strategy)
+    if fixed is not None:
+        return fixed
+    usable_cards = max(1, int(daily_stamina) // COMBAT_SIM_STAMINA_PER_CARD)
+    for k in (5, 4, 3, 2, 1):
+        if usable_cards % k == 0:
+            return k
+    return 1
+
+
 @dataclass
 class ResolvedWeaponState:
     """按音擎策略与仓库记录解析出的实际核算音擎状态（计算引擎与 UI 统一口径）。"""
@@ -341,11 +387,16 @@ class PlannerOptions:
     include_denny: bool = True
     include_agent_exp: bool = True
     include_weapon_exp: bool = True
-    daily_stamina: int = 240  # 每日自然体力（用于估算总需天数；含咖啡可在 UI 调为 300）
+    daily_stamina: int = 240  # 每日估算电量（自然满体 240；含浓缩咖啡 300 / 含汀曼特调 320）
     weapon_policy: WeaponPlanPolicy = WeaponPlanPolicy.SIGNATURE_ONLY
     schedule_mode: PlanScheduleMode = PlanScheduleMode.AGGREGATE
     common_resource_priority: CommonResourcePriority = CommonResourcePriority.DENNY_GLOBAL_LAST
     deep_pursuit_scope: DeepPursuitScope | None = None
+    card_split_strategy: CardSplitStrategy = CardSplitStrategy.AUTO_DAILY
+
+    def resolved_max_cards_per_run(self) -> int:
+        """解析当前生效的实战模拟室单场最大卡数（1~5）。"""
+        return resolve_max_cards_per_run(self.card_split_strategy, self.daily_stamina)
 
     def resolved_deep_pursuit_scope(self) -> DeepPursuitScope:
         """解析生效的深度追猎范围（兼容旧布尔配置，并在合并总算模式下安全降级）。"""

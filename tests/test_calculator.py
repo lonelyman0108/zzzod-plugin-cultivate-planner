@@ -8,6 +8,7 @@ from cultivate_planner.core.calculator import (
 )
 from cultivate_planner.core.models import (
     AvatarCalcResponse,
+    CardSplitStrategy,
     CommonResourcePriority,
     DeepPursuitScope,
     DropRateMode,
@@ -15,6 +16,7 @@ from cultivate_planner.core.models import (
     PlannerOptions,
     PlanScheduleMode,
     SynthesisMode,
+    resolve_max_cards_per_run,
 )
 
 
@@ -25,6 +27,81 @@ def test_split_combat_sim_cards() -> None:
     assert split_combat_sim_cards(10) == [(2, '5')]
     assert split_combat_sim_cards(12) == [(2, '5'), (1, '2')]
     assert split_combat_sim_cards(19) == [(3, '5'), (1, '4')]
+
+    # 指定不同单场最大卡数（4 / 3 / 2 / 1 卡）
+    assert split_combat_sim_cards(12, 4) == [(3, '4')]
+    assert split_combat_sim_cards(10, 4) == [(2, '4'), (1, '2')]
+    assert split_combat_sim_cards(12, 3) == [(4, '3')]
+    assert split_combat_sim_cards(10, 3) == [(3, '3'), (1, '1')]
+    assert split_combat_sim_cards(12, 2) == [(6, '2')]
+    assert split_combat_sim_cards(7, 2) == [(3, '2'), (1, '1')]
+    assert split_combat_sim_cards(12, 1) == [(12, '1')]
+
+
+def test_resolve_max_cards_per_run_and_strategy_stamina_conservation() -> None:
+    """校验 AUTO_DAILY 按每日电量整除选卡、固定 1~5 卡及全策略总电量与卡数守恒。"""
+    # 自动匹配每日电量：选取 <= 5 且整除 (daily_stamina // 20) 的最大卡数
+    assert resolve_max_cards_per_run(CardSplitStrategy.AUTO_DAILY, 240) == 4  # 3×80 = 240
+    assert resolve_max_cards_per_run(CardSplitStrategy.AUTO_DAILY, 320) == 4  # 4×80 = 320（+汀曼特调 80）
+    assert resolve_max_cards_per_run(CardSplitStrategy.AUTO_DAILY, 300) == 5  # 3×100 = 300（+浓缩咖啡 60）
+    assert resolve_max_cards_per_run(CardSplitStrategy.AUTO_DAILY, 180) == 3  # 3×60 = 180
+    assert resolve_max_cards_per_run(CardSplitStrategy.AUTO_DAILY, 200) == 5  # 2×100 = 200
+    assert resolve_max_cards_per_run(CardSplitStrategy.AUTO_DAILY, 280) == 2  # 7×40 = 280
+    assert resolve_max_cards_per_run(CardSplitStrategy.AUTO_DAILY, 260) == 1  # 13×20 = 260（质数卡数零余留）
+    assert resolve_max_cards_per_run(CardSplitStrategy.AUTO_DAILY, 220) == 1  # 11×20 = 220
+
+    # 固定策略不受 daily_stamina 影响
+    assert resolve_max_cards_per_run(CardSplitStrategy.FIXED_1, 300) == 1
+    assert resolve_max_cards_per_run(CardSplitStrategy.FIXED_2, 300) == 2
+    assert resolve_max_cards_per_run(CardSplitStrategy.FIXED_3, 320) == 3
+    assert resolve_max_cards_per_run(CardSplitStrategy.FIXED_4, 300) == 4
+    assert resolve_max_cards_per_run(CardSplitStrategy.FIXED_5, 240) == 5
+
+    # 多角色 × 合并/顺位 × 全拆卡策略：总卡数与总电量严格守恒，且单场卡数均不超上限
+    calc = CultivateCalculator()
+    responses = [
+        AvatarCalcResponse(
+            avatar_id=1011,
+            avatar_name='代理人A',
+            avatar_consume=[
+                MaterialItem(item_id=10, name='丁尼', count=625_000),  # 25 卡
+                MaterialItem(item_id=300003, name='资深调查员记录', count=120),
+                MaterialItem(item_id=100231, name='先行者认证章', count=24),
+            ],
+            user_owns_materials={},
+        ),
+        AvatarCalcResponse(
+            avatar_id=1021,
+            avatar_name='代理人B',
+            avatar_consume=[
+                MaterialItem(item_id=10, name='丁尼', count=375_000),  # 15 卡
+                MaterialItem(item_id=100231, name='先行者认证章', count=15),
+            ],
+            user_owns_materials={},
+        ),
+    ]
+    baseline = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(card_split_strategy=CardSplitStrategy.FIXED_5),
+    )
+    for sched_mode in (PlanScheduleMode.AGGREGATE, PlanScheduleMode.SEQUENTIAL_AGENT):
+        for strat in CardSplitStrategy:
+            for daily in (240, 300, 320):
+                opts = PlannerOptions(
+                    schedule_mode=sched_mode,
+                    daily_stamina=daily,
+                    card_split_strategy=strat,
+                )
+                expected_cap = opts.resolved_max_cards_per_run()
+                s = calc.aggregate_and_plan(responses, opts)
+                assert s.total_stamina == baseline.total_stamina
+                for entry in s.charge_plan_entries:
+                    if entry.category_name == '实战模拟室':
+                        assert 1 <= int(entry.card_num) <= expected_cap
+                        assert entry.stamina_per_run == int(entry.card_num) * 20
+                # 每日 240 / 320 / 300 在 AUTO_DAILY 模式下，单场耗电必须精确整除每日电量（单日满额运行零余留）
+                if strat == CardSplitStrategy.AUTO_DAILY:
+                    assert daily % (expected_cap * 20) == 0
 
 
 def test_multi_avatar_deducts_inventory_only_once() -> None:
@@ -51,8 +128,13 @@ def test_multi_avatar_deducts_inventory_only_once() -> None:
     summary = calc.aggregate_and_plan([r1, r2], PlannerOptions())
 
     denny_entries = [e for e in summary.charge_plan_entries if e.mission_name == '赏金专项']
-    # 200,000 / 25,000 = 8 卡 -> 1×5卡 + 1×3卡
-    assert [(e.plan_times, e.card_num) for e in denny_entries] == [(1, '5'), (1, '3')]
+    # 默认每日 240 电量自动拆为 4 卡/场：200,000 / 25,000 = 8 卡 -> 2×4卡
+    assert [(e.plan_times, e.card_num) for e in denny_entries] == [(2, '4')]
+
+    # 若按含浓缩咖啡 300 电量核算，则自动拆为 5 卡/场：8 卡 -> 1×5卡 + 1×3卡
+    summary_300 = calc.aggregate_and_plan([r1, r2], PlannerOptions(daily_stamina=300))
+    denny_300 = [e for e in summary_300.charge_plan_entries if e.mission_name == '赏金专项']
+    assert [(e.plan_times, e.card_num) for e in denny_300] == [(1, '5'), (1, '3')]
 
     expert_entries = [e for e in summary.charge_plan_entries if e.category_name == '专业挑战室']
     assert len(expert_entries) == 1
@@ -221,9 +303,9 @@ def test_shortfall_items_and_total_cards_populated_across_categories() -> None:
     assert wp_exp_entries[0].shortfall_items[0].name == '音擎能源模块'
     assert wp_exp_entries[0].shortfall_items[0].lack == 50
 
-    # 3. 丁尼
+    # 3. 丁尼（250,000 丁尼 = 10 卡；默认每日 240 自动拆为 2×4卡 + 1×2卡）
     denny_entries = [e for e in summary.charge_plan_entries if e.mission_name == '赏金专项']
-    assert len(denny_entries) == 1
+    assert [(e.plan_times, e.card_num) for e in denny_entries] == [(2, '4'), (1, '2')]
     assert denny_entries[0].total_cards == 10
     assert [(i.name, i.lack, i.tier) for i in denny_entries[0].shortfall_items] == [('丁尼', 250_000, 0)]
 

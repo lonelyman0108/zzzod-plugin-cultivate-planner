@@ -102,6 +102,7 @@ class CultivateSnapshot:
                             'rarity': a.equipped_weapon.rarity,
                             'profession': a.equipped_weapon.profession,
                             'level': a.equipped_weapon.level,
+                            'promotes': a.equipped_weapon.promotes,
                             'star': a.equipped_weapon.star,
                         }
                         if a.equipped_weapon
@@ -180,11 +181,17 @@ class CultivateSnapshot:
             skills: dict[int, int] = {}
             if isinstance(raw_skills, dict):
                 for k, v in raw_skills.items():
-                    skills[int(k)] = int(v)
+                    try:
+                        skills[int(k)] = int(v)
+                    except (TypeError, ValueError):
+                        continue
             elif isinstance(raw_skills, list):
                 for sk in raw_skills:
                     if isinstance(sk, dict) and 'skill_type' in sk and 'level' in sk:
-                        skills[int(sk['skill_type'])] = int(sk['level'])
+                        try:
+                            skills[int(sk['skill_type'])] = int(sk['level'])
+                        except (TypeError, ValueError):
+                            continue
 
             wp_raw = raw_av.get('equipped_weapon') or raw_av.get('weapon')
             weapon_info: WeaponInfo | None = None
@@ -195,6 +202,7 @@ class CultivateSnapshot:
                     rarity=str(wp_raw.get('rarity') or ''),
                     profession=int(wp_raw.get('profession') or 0),
                     level=int(wp_raw.get('level') or 0),
+                    promotes=int(wp_raw.get('promotes') or 0),
                     star=int(wp_raw.get('star') or 1),
                 )
 
@@ -259,7 +267,10 @@ class CultivateSnapshot:
         for k, v in (data.get('inventory_by_name') or {}).items():
             norm = normalize_material_name(str(k))
             if norm:
-                inv_by_name[norm] = max(0, int(v))
+                try:
+                    inv_by_name[norm] = max(0, int(v))
+                except (TypeError, ValueError):
+                    continue
         # 由 inventory + item_names 自动补齐 inventory_by_name
         for iid, cnt in inv_by_id.items():
             name = item_names.get(iid)
@@ -281,7 +292,12 @@ class CultivateSnapshot:
                 weekly_id=int(raw_m.get('weekly_id') or 0),
             )
 
-        selected_ids = [int(x) for x in data.get('selected_avatar_ids') or [] if str(x).isdigit()]
+        selected_ids: list[int] = []
+        for x in data.get('selected_avatar_ids') or []:
+            try:
+                selected_ids.append(int(x))
+            except (TypeError, ValueError):
+                continue
         raw_policy = str(data.get('weapon_policy') or WeaponPlanPolicy.SIGNATURE_ONLY.value)
         valid_policies = {m.value for m in WeaponPlanPolicy}
         weapon_policy = raw_policy if raw_policy in valid_policies else WeaponPlanPolicy.SIGNATURE_ONLY.value

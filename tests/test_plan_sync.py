@@ -22,6 +22,7 @@ from cultivate_planner.config import CultivatePlannerConfig
 from cultivate_planner.core.calculator import CultivateCalculator
 from cultivate_planner.core.models import (
     AvatarCalcResponse,
+    CardSplitStrategy,
     CommonResourcePriority,
     CultivateTarget,
     DeepPursuitScope,
@@ -84,7 +85,7 @@ def test_managed_replace_preserves_user_manual_plans(tmp_path: Path, monkeypatch
         ctx=ctx,
     )
     assert sync1.skipped_invalid == []
-    assert sync1.charge_plan_written == 2  # 专业挑战室 1 条(3场) + 异常认证章 10卡(2×5卡 -> 1 条)
+    assert sync1.charge_plan_written == 3  # 专业挑战室 1 条(3场) + 异常认证章 10卡(默认 240 自动拆为 2×4卡 + 1×2卡 -> 2 条)
     assert sync1.notorious_hunt_written == 1
     assert any(p.plan_id == user_disc_plan.plan_id for p in charge_cfg.plan_list)
     assert any(p.plan_id == user_hunt_plan.plan_id for p in hunt_cfg.plan_list)
@@ -258,15 +259,21 @@ def test_config_new_properties_and_deep_pursuit_compat(tmp_path: Path, monkeypat
     assert cfg.schedule_mode == PlanScheduleMode.AGGREGATE.value
     assert cfg.common_resource_priority == CommonResourcePriority.DENNY_GLOBAL_LAST.value
     assert cfg.deep_pursuit_scope == DeepPursuitScope.DISABLED.value
+    assert cfg.card_split_strategy == CardSplitStrategy.AUTO_DAILY.value
+
+    # 非法旧值安全回退为 AUTO_DAILY
+    cfg.update('card_split_strategy', 'invalid_legacy_mode')
+    assert cfg.card_split_strategy == CardSplitStrategy.AUTO_DAILY.value
 
     # 模拟旧版仅写入 allow_deep_pursuit: true（无 deep_pursuit_scope 键）
     cfg.update('allow_deep_pursuit', True)
     assert cfg.deep_pursuit_scope == DeepPursuitScope.ALL_AGENTS.value
 
-    # 设置新三态策略同步更新旧布尔字段并透传至 PlannerOptions
+    # 设置新三态策略与拆卡策略同步持久化并透传至 PlannerOptions
     cfg.schedule_mode = PlanScheduleMode.SEQUENTIAL_AGENT.value
     cfg.common_resource_priority = CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST.value
     cfg.deep_pursuit_scope = DeepPursuitScope.FIRST_AGENT.value
+    cfg.card_split_strategy = CardSplitStrategy.FIXED_3.value
     assert cfg.allow_deep_pursuit is True
 
     reloaded = CultivatePlannerConfig(instance_idx=96, group_id='one_dragon')
@@ -275,6 +282,76 @@ def test_config_new_properties_and_deep_pursuit_compat(tmp_path: Path, monkeypat
     assert opts.common_resource_priority == CommonResourcePriority.DENNY_AND_EXP_GLOBAL_LAST
     assert opts.deep_pursuit_scope == DeepPursuitScope.FIRST_AGENT
     assert opts.resolved_deep_pursuit_scope() == DeepPursuitScope.FIRST_AGENT
+    assert opts.card_split_strategy == CardSplitStrategy.FIXED_3
+    assert opts.resolved_max_cards_per_run() == 3
 
     reloaded.deep_pursuit_scope = DeepPursuitScope.DISABLED.value
     assert reloaded.allow_deep_pursuit is False
+
+
+def test_state_store_snapshot_roundtrip_promotes_bom_and_permission_fallback(tmp_path: Path, monkeypatch) -> None:
+    """校验快照落盘保留 equipped_weapon.promotes、支持 UTF-8 BOM、Windows 替换占用回退与损坏错误记录。"""
+    from cultivate_planner.core.snapshot import CultivateSnapshot
+
+    store = PlannerStateStore(tmp_path / 'plugin_data')
+    snap = CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'exported_at': '2026-12-10T08:00:00+08:00',
+            'server': 'cn',
+            'role': {'uid': '***0001', 'region': 'prod_gf_cn', 'nickname': '持久化测试', 'level': 60},
+            'avatars': [
+                {
+                    'avatar_id': 1091,
+                    'name': '星见雅',
+                    'rarity': 'S',
+                    'element_type': 202,
+                    'profession': 3,
+                    'unlocked': True,
+                    'level': 50,
+                    'promotes': 5,
+                    'skills': {'0': 9, '5': 5},
+                    'equipped_weapon': {
+                        'weapon_id': 14109,
+                        'name': '霰落星殿',
+                        'rarity': 'S',
+                        'profession': 3,
+                        'level': 50,
+                        'promotes': 4,
+                        'star': 1,
+                    },
+                }
+            ],
+            'inventory_by_name': {'丁尼': 123_456},
+        }
+    )
+
+    # 模拟 Windows 下 tmp.replace(path) 遭遇短暂 PermissionError，仍应安全落盘
+    orig_replace = Path.replace
+
+    def _fail_replace(self: Path, target: Path):
+        if self.name.endswith('.tmp'):
+            raise PermissionError('simulated windows file lock')
+        return orig_replace(self, target)
+
+    monkeypatch.setattr(Path, 'replace', _fail_replace)
+    saved = store.save_snapshot(1, snap)
+    assert saved.exists()
+
+    loaded = store.load_snapshot(1)
+    assert loaded is not None
+    assert store.last_snapshot_error == ''
+    assert loaded.role is not None and loaded.role.nickname == '持久化测试'
+    assert loaded.avatars[0].equipped_weapon is not None
+    assert loaded.avatars[0].equipped_weapon.promotes == 4
+
+    # 支持 UTF-8 BOM
+    saved.write_bytes(b'\xef\xbb\xbf' + saved.read_bytes())
+    loaded_bom = store.load_snapshot(1)
+    assert loaded_bom is not None
+    assert loaded_bom.inventory_by_name['丁尼'] == 123_456
+
+    # 损坏的快照应记录清晰错误而非静默吞错
+    saved.write_text('{invalid json', encoding='utf-8')
+    assert store.load_snapshot(1) is None
+    assert 'snapshot_01.json' in store.last_snapshot_error

@@ -38,7 +38,13 @@ class CultivatePlannerApp(ZApplication):
 
     @operation_node(name='按本地快照重算并更新一条龙计划', is_start_node=True)
     def sync_and_update_plans(self) -> OperationRoundResult:
-        data_dir = Path(self.ctx.get_plugin_data_dir(const.APP_ID))
+        getter = getattr(self.ctx, 'get_plugin_data_dir', None)
+        if callable(getter):
+            data_dir = Path(getter(const.APP_ID))
+        else:
+            from one_dragon.utils import os_utils
+
+            data_dir = Path(os_utils.get_path_under_work_dir('plugin_data', const.APP_ID))
         store = PlannerStateStore(data_dir)
         snapshot = store.load_snapshot(self._instance_idx)
         if snapshot is None:

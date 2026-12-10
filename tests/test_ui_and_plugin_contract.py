@@ -387,7 +387,7 @@ def test_plan_table_aggregates_splits_with_shortfall_badges_and_writes_losslessl
 
     app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
 
-    # 构造 1 位 40 级未突破火强攻代理人（技能全 1 → 11，核心 0 → F），确保产生 5卡+余卡 拆卡 + 专业挑战 + 恶名狩猎
+    # 构造 1 位 40 级未突破火强攻代理人（技能全 1 → 11，核心 0 → F），确保产生 4卡+余卡 拆卡 + 专业挑战 + 恶名狩猎
     snap = CultivateSnapshot.from_dict(
         {
             'schema': 'cultivate_snapshot_v1',
@@ -423,10 +423,10 @@ def test_plan_table_aggregates_splits_with_shortfall_badges_and_writes_losslessl
     summary = iface._last_summary
     assert summary is not None
 
-    # 升温测试缺 25绿 + 75蓝 + 175紫 引燃芯片 -> 应拆为 5卡 + 余卡 两条 charge_plan_entries
+    # 升温测试缺 25绿 + 75蓝 + 175紫 引燃芯片（111 卡）-> 默认每日 240 电量拆为 27×4卡 + 1×3卡 两条 charge_plan_entries
     fire_raw = [e for e in summary.charge_plan_entries if e.mission_name == '升温测试']
     assert len(fire_raw) == 2
-    assert {e.card_num for e in fire_raw} >= {'5'}
+    assert {e.card_num for e in fire_raw} == {'4', '3'}
     assert all(len(e.shortfall_items) == 3 for e in fire_raw)
 
     # 按副本关卡聚合后，表格行数应小于原始条目数（同一关卡合并为 1 行）
@@ -925,4 +925,135 @@ def test_write_plan_guardrails_overwrite_confirm_and_daily_reset_warning(tmp_pat
     assert any('每日重置' in w for w in warnings_caught)
 
     iface.close()
+    app.processEvents()
+
+
+def test_card_split_strategy_ui_sync_status_badge_and_write(tmp_path: Path, monkeypatch) -> None:
+    """校验拆卡策略在 Tab 2 快捷下拉、Tab 4 设置项、每日电量联动及状态徽章与写入全链路同步。"""
+    from cultivate_planner.core.models import CardSplitStrategy
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot(denny=0)
+    iface.import_snapshot(snap)
+    app.processEvents()
+
+    # 1) 默认每日 240 电量 + 自动匹配 -> 4 卡/场（80 电量，3 场零余留，绿色徽章）
+    assert iface.card_split_combo.currentData() == CardSplitStrategy.AUTO_DAILY.value
+    assert iface.card_split_quick_combo.currentData() == CardSplitStrategy.AUTO_DAILY.value
+    assert '4 卡/场' in iface.card_split_status_badge.text()
+    assert '零余留' in iface.card_split_status_badge.text()
+    assert iface.card_split_status_badge._tone == 'green'
+    sim_240 = [e for e in iface._last_summary.charge_plan_entries if e.category_name == '实战模拟室']
+    assert sim_240 and all(int(e.card_num) <= 4 for e in sim_240)
+    assert any(e.card_num == '4' for e in sim_240)
+
+    # 2) 将每日估算电量调为 300（含浓缩咖啡+60）-> 自动切换为 5 卡/场（100 电量，3 场零余留）
+    iface.daily_stamina_spin.setValue(300)
+    app.processEvents()
+    assert '5 卡/场' in iface.card_split_status_badge.text()
+    assert '零余留' in iface.card_split_status_badge.text()
+    assert iface.card_split_status_badge._tone == 'green'
+    sim_300 = [e for e in iface._last_summary.charge_plan_entries if e.category_name == '实战模拟室']
+    assert any(e.card_num == '5' for e in sim_300)
+
+    # 3) 调回 240 并在 Tab 2 快捷下拉手动固定 5 卡 -> 同步至 Tab 4 与配置，徽章转为琥珀提示每日余留 40 电量
+    iface.daily_stamina_spin.setValue(240)
+    app.processEvents()
+    iface._set_combo_by_data(iface.card_split_quick_combo, CardSplitStrategy.FIXED_5.value)
+    app.processEvents()
+    assert iface.card_split_combo.currentData() == CardSplitStrategy.FIXED_5.value
+    assert configs[const.APP_ID].card_split_strategy == CardSplitStrategy.FIXED_5.value
+    assert '5 卡/场' in iface.card_split_status_badge.text()
+    assert '余留 40 电量' in iface.card_split_status_badge.text()
+    assert iface.card_split_status_badge._tone == 'amber'
+    assert '每日余 40' in iface.plan_meta_label.text()
+
+    # 4) 在 Tab 4 切换为固定 1 卡 -> 同步回 Tab 2，全部实战模拟室条目均变为单卡 20 电量并完整写入 OneDragon
+    iface._set_combo_by_data(iface.card_split_combo, CardSplitStrategy.FIXED_1.value)
+    app.processEvents()
+    assert iface.card_split_quick_combo.currentData() == CardSplitStrategy.FIXED_1.value
+    assert configs[const.APP_ID].card_split_strategy == CardSplitStrategy.FIXED_1.value
+    assert '1 卡/场' in iface.card_split_status_badge.text()
+    assert iface.card_split_status_badge._tone == 'green'
+    sim_1 = [e for e in iface._last_summary.charge_plan_entries if e.category_name == '实战模拟室']
+    assert sim_1 and all(e.card_num == '1' for e in sim_1)
+
+    iface._on_write_plans_clicked()
+    written_sim = [p for p in configs['charge_plan'].plan_list if p.category_name == '实战模拟室']
+    assert written_sim and all(p.card_num == '1' for p in written_sim)
+
+    iface.close()
+    app.processEvents()
+
+
+def test_reopen_and_restart_auto_loads_last_imported_snapshot(tmp_path: Path, monkeypatch) -> None:
+    """校验导入一次快照后，重开同实例、重启新建界面、showEvent 兜底及导入弹窗回看均自动保留上次内容。"""
+    from cultivate_planner.ui.planner_interface import CultivatePlannerInterface
+    from cultivate_planner.ui.snapshot_import_dialog import SnapshotImportDialog
+
+    app, iface1, _configs = _build_headless_interface(tmp_path, monkeypatch)
+    ctx = iface1.ctx
+
+    snap = _make_three_agent_shared_dungeon_snapshot(exported_at='2026-12-10T08:05:00+08:00', denny=150_000)
+    iface1.import_snapshot(snap)
+    app.processEvents()
+    assert '顺位测试' in iface1.status_badge.text()
+    assert iface1.target_table.rowCount() == 3
+    assert iface1.plan_table.rowCount() > 0
+    expected_stamina = iface1._last_summary.total_stamina
+
+    # 取消勾选第 2 位代理人并持久化，确认重开后保留勾选状态
+    iface1._on_toggle_target_enabled(1, False)
+    app.processEvents()
+    expected_after_toggle = iface1._last_summary.total_stamina
+    assert expected_after_toggle < expected_stamina
+
+    # 1) 同一缓存实例再次触发 on_interface_shown（模拟从 PageStackWrapper 返回后再进入）
+    iface1.on_interface_shown()
+    app.processEvents()
+    assert '顺位测试' in iface1.status_badge.text()
+    assert iface1._last_summary.total_stamina == expected_after_toggle
+    assert sum(1 for t in iface1._state.targets if t.enabled) == 2
+
+    # 2) 全新 CultivatePlannerInterface 实例（模拟重启 OneDragon 或另一页面入口首次打开）
+    iface2 = CultivatePlannerInterface(ctx)
+    iface2.resize(1200, 760)
+    iface2.on_interface_shown()
+    app.processEvents()
+    assert iface2._snapshot is not None
+    assert '顺位测试' in iface2.status_badge.text()
+    assert iface2.target_table.rowCount() == 3
+    assert sum(1 for t in iface2._state.targets if t.enabled) == 2
+    assert iface2._last_summary.total_stamina == expected_after_toggle
+
+    # 3) 未显式调用 on_interface_shown，仅通过 show() 显示时，showEvent 兜底自动加载上次快照
+    iface3 = CultivatePlannerInterface(ctx)
+    iface3.resize(1200, 760)
+    iface3.show()
+    app.processEvents()
+    assert iface3._snapshot is not None
+    assert '顺位测试' in iface3.status_badge.text()
+    assert iface3._last_summary.total_stamina == expected_after_toggle
+
+    # 4) 导入弹窗支持一键回看/载入上次已保存快照
+    raw_saved = iface2._get_store().load_snapshot_raw_text(ctx.current_instance_idx)
+    dlg = SnapshotImportDialog(parent=iface2, last_json=raw_saved, last_summary=iface2.status_badge.text())
+    assert not dlg.load_last_btn.isHidden()
+    dlg.load_last_btn.click()
+    app.processEvents()
+    assert dlg.parsed_snapshot is not None
+    assert len(dlg.parsed_snapshot.avatars) == 3
+    dlg.close()
+
+    # 5) 若磁盘快照损坏，重新打开时应在横幅清晰提示而非静默无提示
+    snap_path = iface2._get_store().snapshot_file(ctx.current_instance_idx)
+    snap_path.write_text('{corrupted', encoding='utf-8')
+    iface4 = CultivatePlannerInterface(ctx)
+    iface4.on_interface_shown()
+    app.processEvents()
+    assert iface4._snapshot is None
+    assert 'snapshot_01.json' in iface4.notice_banner.body_label.text()
+
+    for w in (iface1, iface2, iface3, iface4):
+        w.close()
     app.processEvents()

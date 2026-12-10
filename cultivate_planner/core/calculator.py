@@ -13,6 +13,7 @@ from .material_map import (
     normalize_material_name,
 )
 from .models import (
+    COMBAT_SIM_STAMINA_PER_CARD,
     AgentPlanStage,
     AvatarCalcResponse,
     CommonResourcePriority,
@@ -30,7 +31,6 @@ from .models import (
 
 # 最高难度（绳网 50 级「传奇绳匠」解锁）副本单次 / 单卡产出表
 # 实战模拟室单卡消耗 20 电量；专业挑战室 40 电量/场；恶名狩猎免费 0 电量 / 深度追猎 60 电量/场
-COMBAT_SIM_STAMINA_PER_CARD = 20
 EXPERT_STAMINA_PER_RUN = 40
 EXPERT_DROP_PER_RUN = 5
 NOTORIOUS_DEEP_STAMINA_PER_RUN = 60
@@ -88,20 +88,25 @@ class _StageContext:
     avatar_name: str = ''
 
 
-def split_combat_sim_cards(total_cards: int) -> list[tuple[int, str]]:
-    """将实战模拟室总需卡数 `C` 拆分为 `[(plan_times, card_num_str), ...]`。
+def split_combat_sim_cards(
+    total_cards: int,
+    max_cards_per_run: int = 5,
+) -> list[tuple[int, str]]:
+    """将实战模拟室总需卡数 `C` 按单场最大卡数 `M`（1~5）拆分为 `[(plan_times, card_num_str), ...]`。
 
     示例：
-      - C = 12 -> [(2, '5'), (1, '2')]（总 240 体力，精确零浪费）
-      - C = 10 -> [(2, '5')]
-      - C = 3  -> [(1, '3')]
+      - C = 12, M = 4 -> [(3, '4')]（每日 240 电量 3 场正好耗尽，无余留）
+      - C = 10, M = 4 -> [(2, '4'), (1, '2')]
+      - C = 12, M = 5 -> [(2, '5'), (1, '2')]
+      - C = 10, M = 1 -> [(10, '1')]
     """
     if total_cards <= 0:
         return []
-    full_runs, remainder = divmod(total_cards, 5)
+    cap = max(1, min(5, int(max_cards_per_run)))
+    full_runs, remainder = divmod(total_cards, cap)
     result: list[tuple[int, str]] = []
     if full_runs > 0:
-        result.append((full_runs, '5'))
+        result.append((full_runs, str(cap)))
     if remainder > 0:
         result.append((1, str(remainder)))
     return result
@@ -483,6 +488,7 @@ class CultivateCalculator:
     ) -> None:
         deferred_categories = self._resolve_deferred_categories(opts)
         resolved_deep_scope = opts.resolved_deep_pursuit_scope()
+        max_cards = opts.resolved_max_cards_per_run()
         daily = max(1, opts.daily_stamina)
 
         # ── 初始化物理库存池与独立虚拟刷本余料池 ──────────────────────────
@@ -689,6 +695,7 @@ class CultivateCalculator:
                     total_cards=total_cards,
                     used_carryover=(used_surplus > 0),
                     stage=stage_ctx,
+                    max_cards_per_run=max_cards,
                 )
 
             # ── (b) 三阶材料家族（认证章 / 技能芯片 / 音擎组件）───────────
@@ -771,6 +778,7 @@ class CultivateCalculator:
                     total_cards=total_cards,
                     used_carryover=(used_surplus > 0),
                     stage=stage_ctx,
+                    max_cards_per_run=max_cards,
                 )
 
             # ── (c) 单阶材料（丁尼 / 专业挑战 / 周本）────────────────────
@@ -822,6 +830,7 @@ class CultivateCalculator:
                         total_cards=total_cards,
                         used_carryover=(used_surplus_d > 0),
                         stage=stage_ctx,
+                        max_cards_per_run=max_cards,
                     )
                     continue
 
@@ -960,6 +969,7 @@ class CultivateCalculator:
                     total_cards=total_cards,
                     used_carryover=False,
                     stage=deferred_ctx,
+                    max_cards_per_run=max_cards,
                 )
 
             if 'denny' in deferred_categories and deferred_denny_need > 0 and deferred_denny_route is not None:
@@ -973,6 +983,7 @@ class CultivateCalculator:
                         total_cards=total_cards,
                         used_carryover=False,
                         stage=deferred_ctx,
+                        max_cards_per_run=max_cards,
                     )
 
     def _finalize_summary(self, summary: PlanCalculationSummary, opts: PlannerOptions) -> None:
@@ -1013,6 +1024,7 @@ class CultivateCalculator:
         total_cards: int,
         used_carryover: bool,
         stage: _StageContext,
+        max_cards_per_run: int = 5,
     ) -> None:
         fam_items = self.registry.get_exp_family_items(fam_key)
         top_exp_name = (
@@ -1030,7 +1042,7 @@ class CultivateCalculator:
                 unit=f'约 {lack_exp:,} EXP',
             )
         ]
-        for plan_times, card_num in split_combat_sim_cards(total_cards):
+        for plan_times, card_num in split_combat_sim_cards(total_cards, max_cards_per_run):
             stamina_per_run = int(card_num) * COMBAT_SIM_STAMINA_PER_CARD
             target_list.append(
                 DungeonFarmEntry(
@@ -1069,6 +1081,7 @@ class CultivateCalculator:
         total_cards: int,
         used_carryover: bool,
         stage: _StageContext,
+        max_cards_per_run: int = 5,
     ) -> None:
         fam_names = self.registry.get_tiered_family_names(fam_key)
         lack_desc_parts: list[str] = []
@@ -1102,7 +1115,7 @@ class CultivateCalculator:
         carry_note = '，含前序余料抵扣' if used_carryover else ''
         lack_desc = '、'.join(lack_desc_parts) + f'（需 {total_cards} 卡{carry_note}）'
 
-        for plan_times, card_num in split_combat_sim_cards(total_cards):
+        for plan_times, card_num in split_combat_sim_cards(total_cards, max_cards_per_run):
             stamina_per_run = int(card_num) * COMBAT_SIM_STAMINA_PER_CARD
             target_list.append(
                 DungeonFarmEntry(
@@ -1135,10 +1148,11 @@ class CultivateCalculator:
         total_cards: int,
         used_carryover: bool,
         stage: _StageContext,
+        max_cards_per_run: int = 5,
     ) -> None:
         denny_badges = [ShortfallBadgeItem(name='丁尼', lack=lack_denny, tier=0)]
         carry_note = '，含前序余料抵扣' if used_carryover else ''
-        for plan_times, card_num in split_combat_sim_cards(total_cards):
+        for plan_times, card_num in split_combat_sim_cards(total_cards, max_cards_per_run):
             stamina_per_run = int(card_num) * COMBAT_SIM_STAMINA_PER_CARD
             target_list.append(
                 DungeonFarmEntry(
@@ -1354,6 +1368,7 @@ class CultivateCalculator:
             total_cards=total_cards,
             used_carryover=False,
             stage=stage,
+            max_cards_per_run=opts.resolved_max_cards_per_run(),
         )
 
     def _process_tiered_family(
@@ -1463,6 +1478,7 @@ class CultivateCalculator:
             total_cards=total_cards,
             used_carryover=False,
             stage=stage,
+            max_cards_per_run=opts.resolved_max_cards_per_run(),
         )
 
     def _process_single_item(
@@ -1537,6 +1553,7 @@ class CultivateCalculator:
                 total_cards=total_cards,
                 used_carryover=False,
                 stage=stage,
+                max_cards_per_run=opts.resolved_max_cards_per_run(),
             )
             return
 

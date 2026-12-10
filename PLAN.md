@@ -106,8 +106,12 @@
   - 拉取最新主程序仓库至同级目录 `../ZenlessZoneZero-OneDragon`（含 PR #3113 3.4 副本）；
   - 在 `material_dungeon_map.json` 补齐挽昼对应的 3.4 专业挑战室（`高维数据：劣梦残纱` → `复写体·僭越者`）与恶名狩猎（`劫日凶刃` → `新生之结·无名容盏`）映射并补充单测；
   - 对照 `OneDragon-Anyone/plugin-market` 审核规则在 `plugin.json` 补齐 `filesystem` 风险标签并升版至 `0.3.1`。
+- [x] 实战模拟室智能拆卡策略与快照自动恢复加固（`v0.4.0` / `versionCode: 5`）：
+  - 新增 `CardSplitStrategy`（默认 `AUTO_DAILY` 按每日估算电量自动选取最大可整除卡数：240/320 → 4 卡、300 → 5 卡，支持固定 1~5 卡），解决每日定时一条龙固定 5 卡（100 电量）在 240/320 电量下余留溢出的问题；
+  - 在「刷本计划」工具栏与「核算与写入设置」接入拆卡策略双向联动控件与实时余留状态徽章；
+  - 加固快照持久化与重开自动恢复：补齐 `equipped_weapon.promotes` 序列化、Windows 原子替换 `PermissionError` 回退、UTF-8 BOM 兼容、`showEvent` 跨入口/切实例自动刷新、损坏/写入错误显式提示，以及导入弹窗「载入上次快照」功能。
 - [ ] 将仓库同步至 Windows 端 OneDragon `plugins/.dev/zzzod-plugin-cultivate-planner/`
 - [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、写入计划后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
 
-**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式 24 图）视觉验收全通过，实机双模式总电量精确守恒（24,220 电量）；`pytest -v tests`（43 passed，含 3.4 挽昼副本映射校验）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
+**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式视觉验收）全通过，双模式与全拆卡策略总电量精确守恒；`pytest -v tests`（47 passed）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
 **阻塞项**：待同步至 Windows 端 OneDragon 实机验收 GUI 集成与热重载

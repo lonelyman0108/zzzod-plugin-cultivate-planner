@@ -21,9 +21,16 @@ from .styles import get_palette
 class SnapshotImportDialog(MessageBoxBase):
     """手动粘贴 JSON 或选择本地 JSON 文件导入养成快照。"""
 
-    def __init__(self, parent=None) -> None:
+    def __init__(
+        self,
+        parent=None,
+        *,
+        last_json: str = '',
+        last_summary: str = '',
+    ) -> None:
         super().__init__(parent)
         self.parsed_snapshot: CultivateSnapshot | None = None
+        self._last_json: str = (last_json or '').strip()
 
         self.viewLayout.addWidget(SubtitleLabel('导入官方养成快照 JSON', self))
 
@@ -44,6 +51,11 @@ class SnapshotImportDialog(MessageBoxBase):
         self.file_btn = PushButton(FluentIcon.FOLDER, '从 JSON 文件加载', self)
         self.file_btn.clicked.connect(self._on_open_file)
         btn_row.addWidget(self.file_btn)
+
+        self.load_last_btn = PushButton(FluentIcon.HISTORY, '载入上次快照', self)
+        self.load_last_btn.setVisible(bool(self._last_json))
+        self.load_last_btn.clicked.connect(self._on_load_last_snapshot)
+        btn_row.addWidget(self.load_last_btn)
         btn_row.addStretch(1)
         self.viewLayout.addLayout(btn_row)
 
@@ -53,13 +65,23 @@ class SnapshotImportDialog(MessageBoxBase):
         self.json_edit.textChanged.connect(self._on_text_changed)
         self.viewLayout.addWidget(self.json_edit)
 
-        self.status_label = CaptionLabel('等待粘贴快照 JSON...', self)
+        default_status = (
+            f'当前已保存快照：{last_summary}（直接取消将保留现有快照，点击「载入上次快照」可查看原 JSON）'
+            if last_summary
+            else '等待粘贴快照 JSON...'
+        )
+        self._default_status = default_status
+        self.status_label = CaptionLabel(default_status, self)
         self.status_label.setWordWrap(True)
         self.viewLayout.addWidget(self.status_label)
 
         self.yesButton.setText('确认导入')
         self.cancelButton.setText('取消')
         self.widget.setMinimumWidth(560)
+
+    def _on_load_last_snapshot(self) -> None:
+        if self._last_json:
+            self.json_edit.setPlainText(self._last_json)
 
     def _on_paste_clipboard(self) -> None:
         cb = QApplication.clipboard()
@@ -90,7 +112,7 @@ class SnapshotImportDialog(MessageBoxBase):
         if not raw:
             self.parsed_snapshot = None
             self.status_label.setStyleSheet(f'color: {pal.text_muted};')
-            self.status_label.setText('等待粘贴快照 JSON...')
+            self.status_label.setText(self._default_status)
             return
         try:
             snap = CultivateSnapshot.from_json_text(raw)

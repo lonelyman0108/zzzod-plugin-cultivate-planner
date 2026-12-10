@@ -6,6 +6,7 @@ from one_dragon.base.operation.application.application_config import Application
 
 from . import const
 from .core.models import (
+    CardSplitStrategy,
     CommonResourcePriority,
     DeepPursuitScope,
     DropRateMode,
@@ -193,6 +194,21 @@ class CultivatePlannerConfig(ApplicationConfig):
     def weapon_policy(self, value: str) -> None:
         self.update('weapon_policy', str(value))
 
+    @property
+    def card_split_strategy(self) -> str:
+        raw = str(self.get('card_split_strategy', CardSplitStrategy.AUTO_DAILY.value))
+        return (
+            raw
+            if raw in (m.value for m in CardSplitStrategy)
+            else CardSplitStrategy.AUTO_DAILY.value
+        )
+
+    @card_split_strategy.setter
+    def card_split_strategy(self, value: str) -> None:
+        valid = {m.value for m in CardSplitStrategy}
+        resolved = value if value in valid else CardSplitStrategy.AUTO_DAILY.value
+        self.update('card_split_strategy', resolved)
+
     def to_planner_options(self) -> PlannerOptions:
         resolved_scope = (
             DeepPursuitScope(self.deep_pursuit_scope)
@@ -236,4 +252,9 @@ class CultivatePlannerConfig(ApplicationConfig):
                 else CommonResourcePriority.DENNY_GLOBAL_LAST
             ),
             deep_pursuit_scope=resolved_scope,
+            card_split_strategy=(
+                CardSplitStrategy(self.card_split_strategy)
+                if self.card_split_strategy in (m.value for m in CardSplitStrategy)
+                else CardSplitStrategy.AUTO_DAILY
+            ),
         )
