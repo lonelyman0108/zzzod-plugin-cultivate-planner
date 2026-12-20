@@ -219,6 +219,7 @@ class AvatarDetail:
     equipped_weapon: WeaponInfo | None = None
     signature_weapon_id: int = 0
     icon: str = ''
+    drive_discs: list[dict[str, object]] | None = None  # None 为未采集，空列表为未装备
 
 
 @dataclass

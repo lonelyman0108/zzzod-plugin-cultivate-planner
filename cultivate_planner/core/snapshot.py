@@ -44,6 +44,42 @@ class SnapshotParseError(ValueError):
     """快照 JSON 格式无效或缺少必要字段。"""
 
 
+def _parse_drive_discs(raw: object) -> list[dict[str, object]] | None:
+    """仅保留实装盘字段。缺失或错误的盘位不影响原有养成核算。"""
+    if not isinstance(raw, list) or len(raw) > 6:
+        return None
+    result = []
+    slots = set()
+    for disc in raw:
+        if not isinstance(disc, dict):
+            return None
+        slot, level = disc.get('equipment_type'), disc.get('level')
+        if type(slot) is not int or not 1 <= slot <= 6 or slot in slots:
+            return None
+        if type(level) is not int or not 0 <= level <= 15:
+            return None
+        if not isinstance(disc.get('name'), str) or not disc['name'].strip():
+            return None
+        slots.add(slot)
+        item = {
+            k: disc[k]
+            for k in ('id', 'name', 'rarity', 'equipment_type', 'level')
+            if type(disc.get(k)) in (str, int)
+        }
+        suit = disc.get('equip_suit')
+        if isinstance(suit, dict) and isinstance(suit.get('name'), str):
+            item['equip_suit'] = {'name': suit['name']}
+        for key in ('main_properties', 'properties'):
+            props = disc.get(key)
+            if isinstance(props, list):
+                item[key] = [
+                    {k: p[k] for k in ('property_name', 'base', 'level') if type(p.get(k)) in (str, int)}
+                    for p in props if isinstance(p, dict)
+                ]
+        result.append(item)
+    return result
+
+
 @dataclass
 class CultivateSnapshot:
     """从浏览器官方养成页采集导入的本地完整快照。"""
@@ -95,6 +131,7 @@ class CultivateSnapshot:
                     'rank': a.rank,
                     'skills': {str(k): int(v) for k, v in a.skills.items()},
                     'signature_weapon_id': a.signature_weapon_id,
+                    **({'drive_discs': a.drive_discs} if a.drive_discs is not None else {}),
                     'equipped_weapon': (
                         {
                             'weapon_id': a.equipped_weapon.weapon_id,
@@ -221,6 +258,7 @@ class CultivateSnapshot:
                     rank=int(raw_av.get('rank') or 0),
                     skills=skills,
                     equipped_weapon=weapon_info,
+                    drive_discs=_parse_drive_discs(raw_av.get('drive_discs')),
                     signature_weapon_id=int(raw_av.get('signature_weapon_id') or 0),
                 )
             )

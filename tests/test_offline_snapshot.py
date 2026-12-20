@@ -24,6 +24,36 @@ from cultivate_planner.core.offline_cost import (
 from cultivate_planner.core.snapshot import CultivateSnapshot, plan_from_snapshot
 
 
+def test_equipped_drive_discs_round_trip() -> None:
+    """复用 v1 快照，区分已装备、未装备、旧快照和异常数据。"""
+    disc = {
+        'id': 123,
+        'name': '测试盘[4]',
+        'equipment_type': 4,
+        'level': 15,
+        'rarity': 'S',
+        'equip_suit': {'name': '测试套装'},
+        'main_properties': [{'property_name': '暴击率', 'base': '24%', 'level': 0}],
+        'properties': [{'property_name': '暴击伤害', 'base': '9.6%', 'level': 1}],
+    }
+    data = {
+        'schema': 'cultivate_snapshot_v1',
+        'avatars': [
+            {'avatar_id': 1011, 'unlocked': True, 'drive_discs': [dict(disc, icon='忽略')]},
+            {'avatar_id': 1021, 'unlocked': True, 'drive_discs': []},
+            {'avatar_id': 1031, 'unlocked': True},
+            {'avatar_id': 1041, 'unlocked': True, 'drive_discs': [disc, disc]},
+            {'avatar_id': 1051, 'unlocked': True, 'drive_discs': [dict(disc, equipment_type=7)]},
+        ],
+    }
+    saved = CultivateSnapshot.from_json_text(json.dumps(data)).to_dict()
+    assert saved['schema'] == data['schema']
+    assert saved['avatars'][0]['drive_discs'] == [disc]
+    assert saved['avatars'][1]['drive_discs'] == []
+    assert all('drive_discs' not in avatar for avatar in saved['avatars'][2:])
+    assert CultivateSnapshot.from_dict(saved).to_dict() == saved
+
+
 def test_offline_cost_tables_match_exact_game_totals() -> None:
     """校验内置游戏消耗表总和与绝区零官方数值 100% 精确一致。"""
     assert sum(AGENT_LEVEL_EXP) == 900_000
