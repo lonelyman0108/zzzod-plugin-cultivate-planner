@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         绝区零 OneDragon 养成材料快照采集器
 // @namespace    https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
-// @version      0.4.0
-// @description  在绝区零官方养成指南页采集全部代理人练度、专属音擎（含仓库未装备）与背包库存，生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
+// @version      0.4.1
+// @description  在绝区零官方养成指南页采集全部代理人练度、已装备驱动盘、专属音擎（含仓库未装备）与背包库存，生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
 // @author       lonelyman0108
 // @license      MIT
 // @homepageURL  https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
@@ -230,6 +230,45 @@
 
   function avatarCapFromPromotes(promotes) {
     return Math.min(60, Math.max(1, Number(promotes || 1)) * 10);
+  }
+
+  function discProperties(items) {
+    if (!Array.isArray(items)) return [];
+    return items.filter((p) => p && (p.property_name || p.name)).map((p) => ({
+      property_name: String(p.property_name || p.name),
+      base: String(p.base ?? p.value ?? ''),
+      level: Number(p.add ?? p.level ?? 0) || 0,
+    }));
+  }
+
+  // 只读代理人详情的实装盘，不使用养成方案中的推荐套装。
+  // undefined 在 JSON 中省略，区别于已确认空盘的 []。
+  function readDriveDiscs(equip) {
+    if (!Array.isArray(equip) || equip.length > 6) return undefined;
+    const slots = new Set();
+    const discs = [];
+    for (const item of equip) {
+      if (item == null) continue;
+      if (typeof item !== 'object' || Array.isArray(item)) return undefined;
+      if (!Object.keys(item).length) continue;
+      const slot = Number(item.equipment_type);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 6 || slots.has(slot)) return undefined;
+      slots.add(slot);
+      if (!item.id && !item.name && item.level == null) continue;
+      if (typeof item.name !== 'string' || !item.name.trim() ||
+          !/^\d+$/.test(String(item.level)) || Number(item.level) > 15) return undefined;
+      discs.push({
+        id: Number(item.id || 0),
+        name: item.name,
+        equipment_type: slot,
+        level: Number(item.level),
+        rarity: String(item.rarity || ''),
+        equip_suit: { name: String(item.equip_suit?.name || '') },
+        main_properties: discProperties(item.main_properties),
+        properties: discProperties(item.properties),
+      });
+    }
+    return discs.sort((a, b) => a.equipment_type - b.equipment_type);
   }
 
   function resolveEquippedWeaponDetail(eq, weaponMap) {
@@ -2242,6 +2281,7 @@
             rank: Number(av.rank || 0),
             skills,
             signature_weapon_id: Number(av.signature_weapon_id || baseAv.signature_weapon_id || 0),
+            drive_discs: entry.unlocked && !entry.is_teaser ? readDriveDiscs(det?.equip) : undefined,
             equipped_weapon: wp && wp.id
               ? {
                   weapon_id: Number(wp.id),
