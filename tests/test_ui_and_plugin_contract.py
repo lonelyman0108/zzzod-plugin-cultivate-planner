@@ -1245,3 +1245,24 @@ def test_aggregate_plan_entries_refs_and_progress_sum_not_duplicated() -> None:
     assert report.executed_runs == 13
     assert report.total_runs == 23
     assert round(report.ratio * 100) == 57
+
+
+
+def test_header_has_official_guide_links(tmp_path: Path, monkeypatch) -> None:
+    """校验头部操作区提供国服 / 国际服官方养成指南页跳转链接。"""
+    app, iface, _ = _build_headless_interface(tmp_path, monkeypatch)
+    try:
+        assert iface.official_guide_label.text() == '官方养成页'
+        assert iface.official_cn_link.text() == '国服'
+        assert iface.official_cn_link.getUrl().toString() == (
+            'https://act.mihoyo.com/zzz/gt/character-builder-h/index.html'
+        )
+        assert iface.official_global_link.text() == '国际服'
+        assert iface.official_global_link.getUrl().toString() == (
+            'https://act.hoyolab.com/zzz/gt/character-builder-h/index.html'
+        )
+        assert '国服官方养成指南页' in iface.official_cn_link.toolTip()
+        assert '国际服官方养成指南页' in iface.official_global_link.toolTip()
+    finally:
+        iface.close()
+        app.processEvents()

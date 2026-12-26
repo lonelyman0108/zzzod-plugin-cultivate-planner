@@ -117,8 +117,12 @@
   - `planner_interface.py` 刷本计划页顶部接入总览条、表格新增「执行进度」列（列宽 126px，缺口列后移为第 6 列）、顺位分组头展示本段执行进度；打开/切回「刷本计划」页、写入计划后及点击「刷新进度」时读取实时配置（仅在进度签名变化时重绘并保持滚动位置），不做定时轮询；
   - v0.5.1 修复：`aggregate_plan_entries` 初始化 `entry_refs` 时重复加入首个条目，导致每个聚合行首拆卡项的执行场次/计划场次被双倍统计；补充聚合引用唯一性与进度汇总回归测试。
   - 新增 `tests/test_plan_progress.py`（5 项进度解析/指纹单测）与 UI 回归测试（未写入提示、待执行 0%、部分执行行内/总览/分组头进度、全部完成 100%、改方案后未写入提示），`scripts/preview_ui.py` 新增 `--simulate-progress` 预览参数。
+- [x] 页面头部官方养成页跳转链接（`v0.5.3` / `versionCode: 9`）：
+  - `const.py` 新增 `OFFICIAL_GUIDE_CN_URL` / `OFFICIAL_GUIDE_GLOBAL_URL`；
+  - `planner_interface.py` 头部操作区在导入/写入按钮左侧新增「官方养成页：国服 · 国际服」两个 `HyperlinkButton`，悬停提示完整 URL，点击调用系统默认浏览器打开；
+  - 新增头部链接契约测试，`pytest -v tests`（55 passed）。
 - [ ] 将仓库同步至 Windows 端 OneDragon `plugins/.dev/zzzod-plugin-cultivate-planner/`
 - [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、写入计划后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
 
-**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式视觉验收）全通过，双模式与全拆卡策略总电量精确守恒；`pytest -v tests`（54 passed）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
+**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式视觉验收）全通过，双模式与全拆卡策略总电量精确守恒；`pytest -v tests`（55 passed）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
 **阻塞项**：待同步至 Windows 端 OneDragon 实机验收 GUI 集成与热重载

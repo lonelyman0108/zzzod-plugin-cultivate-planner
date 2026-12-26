@@ -42,6 +42,7 @@ from qfluentwidgets import (
     ComboBox,
     DropDownPushButton,
     FluentIcon,
+    HyperlinkButton,
     InfoBar,
     InfoBarPosition,
     MessageBox,
@@ -511,7 +512,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         v.setContentsMargins(16, 14, 16, 14)
         v.setSpacing(10)
 
-        # 第 1 行：主标题 + 账号状态徽章 + 右侧 3 个操作按钮
+        # 第 1 行：主标题 + 账号状态徽章 + 官方养成页入口 + 右侧 3 个操作按钮
         top_row = QHBoxLayout()
         top_row.setSpacing(10)
 
@@ -521,6 +522,21 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.status_badge = BadgeLabel('未导入快照', tone='muted', parent=card)
         top_row.addWidget(self.status_badge)
         top_row.addStretch(1)
+
+        self.official_guide_label = CaptionLabel('官方养成页', card)
+        self.official_guide_label.setToolTip('在浏览器打开绝区零官方养成指南页运行采集器')
+        top_row.addWidget(self.official_guide_label)
+
+        self.official_cn_link = HyperlinkButton(const.OFFICIAL_GUIDE_CN_URL, '国服', card)
+        self.official_cn_link.setToolTip(f'打开国服官方养成指南页：{const.OFFICIAL_GUIDE_CN_URL}')
+        top_row.addWidget(self.official_cn_link)
+
+        self.official_guide_sep = CaptionLabel('·', card)
+        top_row.addWidget(self.official_guide_sep)
+
+        self.official_global_link = HyperlinkButton(const.OFFICIAL_GUIDE_GLOBAL_URL, '国际服', card)
+        self.official_global_link.setToolTip(f'打开国际服官方养成指南页：{const.OFFICIAL_GUIDE_GLOBAL_URL}')
+        top_row.addWidget(self.official_global_link)
 
         self.paste_import_btn = PushButton(FluentIcon.PASTE, '从剪贴板导入', card)
         self.paste_import_btn.clicked.connect(self._on_import_from_clipboard)
