@@ -11,6 +11,7 @@ from one_dragon.base.operation.operation_round_result import OperationRoundResul
 from zzz_od.application.zzz_application import ZApplication
 
 from . import const
+from .bridge.plan_progress import compute_plan_fingerprint
 from .bridge.plan_sync import PlanSyncOptions, apply_plan_summary
 from .bridge.state_store import PlannerStateStore
 from .config import CultivatePlannerConfig
@@ -103,6 +104,7 @@ class CultivatePlannerApp(ZApplication):
             state.managed_charge_plan_ids = res.new_managed_charge_plan_ids
             state.managed_notorious_hunt_ids = res.new_managed_notorious_hunt_ids
             state.last_written_snapshot_at = snapshot.exported_at
+            state.last_written_plan_hash = compute_plan_fingerprint(summary)
             store.save(self._instance_idx, state)
             return self.round_success(
                 status=(

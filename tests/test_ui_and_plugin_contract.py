@@ -435,9 +435,9 @@ def test_plan_table_aggregates_splits_with_shortfall_badges_and_writes_losslessl
     assert len(agg) < total_raw
     assert iface.plan_table.rowCount() == len(agg)
 
-    # 校验每一行第 4 列均为结构化 ShortfallCellWidget 且包含非空缺口徽章
+    # 校验每一行第 6 列均为结构化 ShortfallCellWidget 且包含非空缺口徽章
     for r in range(iface.plan_table.rowCount()):
-        cell = iface.plan_table.cellWidget(r, 4)
+        cell = iface.plan_table.cellWidget(r, 5)
         assert isinstance(cell, ShortfallCellWidget)
         assert len(cell._pills) >= 1
 
@@ -529,6 +529,7 @@ def test_format_sync_timestamp_and_userscript_local_iso(tmp_path: Path, monkeypa
 
     # 校验 Tab 2 预计电量列宽与 Tab 3 千万级数值列宽（防 6 位电量与千万级丁尼截断）
     assert iface.plan_table.columnWidth(3) >= 110, f'预计电量列宽偏窄：{iface.plan_table.columnWidth(3)}'
+    assert iface.plan_table.columnWidth(4) >= 120, f'执行进度列宽偏窄：{iface.plan_table.columnWidth(4)}'
     assert iface.material_table.columnWidth(2) >= 120, f'背包持有列宽偏窄：{iface.material_table.columnWidth(2)}'
     assert iface.material_table.columnWidth(3) >= 120, f'总需求列宽偏窄：{iface.material_table.columnWidth(3)}'
     assert iface.material_table.columnWidth(5) >= 140, f'净缺口列宽偏窄：{iface.material_table.columnWidth(5)}'
@@ -772,7 +773,7 @@ def test_plan_table_sequential_stage_headers_no_cross_agent_merge_and_filter_hid
     for r in range(iface.plan_table.rowCount()):
         w = iface.plan_table.cellWidget(r, 0)
         if isinstance(w, PlanStageHeaderWidget):
-            assert iface.plan_table.columnSpan(r, 0) == 5
+            assert iface.plan_table.columnSpan(r, 0) == 6
             headers.append(w)
     assert len(headers) == 4
     assert headers[0].lead_badge.text() == '#1'
@@ -1057,3 +1058,189 @@ def test_reopen_and_restart_auto_loads_last_imported_snapshot(tmp_path: Path, mo
     for w in (iface1, iface2, iface3, iface4):
         w.close()
     app.processEvents()
+
+
+def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, monkeypatch) -> None:
+    """校验刷本计划页读取一条龙实时 run_times：未写入提示、总进度条、行内进度与分组头进度。"""
+    from cultivate_planner.core.models import PlanScheduleMode
+    from cultivate_planner.ui.planner_interface import aggregate_plan_entries
+    from cultivate_planner.ui.styles import PlanProgressCell, PlanStageHeaderWidget
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot()
+    iface.import_snapshot(snap)
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+    assert iface._last_summary is not None
+
+    # 1) 写入前：总览条提示尚未写入，行内进度单元均为未写入
+    assert iface.plan_progress_strip._state == 'empty'
+    assert '尚未写入计划' in iface.plan_progress_strip.detail_label.text()
+    assert iface.plan_progress_strip.percent_label.text() == '--'
+    row_cells = [
+        iface.plan_table.cellWidget(r, 4)
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
+    ]
+    assert row_cells and all(c._status == 'untracked' for c in row_cells)
+
+    # 2) 写入计划后：总览条进入待执行状态，0%
+    iface._on_write_plans_clicked()
+    app.processEvents()
+    strip = iface.plan_progress_strip
+    assert iface._progress_report.is_tracked
+    assert strip._state == 'pending'
+    assert strip.percent_label.text() == '0%'
+    assert '尚未开始执行' in strip.detail_label.text()
+    assert all(
+        iface.plan_table.cellWidget(r, 4)._status == 'pending'
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
+    )
+
+    # 3) 模拟一条龙执行：完整完成首个聚合行的全部条目，再让另一个多场条目推进 1 场
+    charge_cfg = configs['charge_plan']
+    hunt_cfg = configs['notorious_hunt']
+    agg = aggregate_plan_entries(iface._last_summary)
+    first_charge_row = next(r for r in agg if r.target_plan == 'charge_plan')
+    for target_plan, idx in first_charge_row.entry_refs:
+        if target_plan == 'charge_plan' and idx < len(charge_cfg.plan_list):
+            charge_cfg.plan_list[idx].run_times = charge_cfg.plan_list[idx].plan_times
+    partial_row = next(
+        (
+            r
+            for r in agg
+            if r is not first_charge_row
+            and r.total_runs > 1
+            and r.target_plan == 'charge_plan'
+        ),
+        None,
+    )
+    if partial_row is not None:
+        for target_plan, idx in partial_row.entry_refs[:1]:
+            if target_plan == 'charge_plan' and idx < len(charge_cfg.plan_list):
+                charge_cfg.plan_list[idx].run_times = 1
+    if hunt_cfg.plan_list:
+        hunt_cfg.plan_list[0].run_times = 1
+
+    iface.pivot.setCurrentItem('plans')
+    iface.stack.setCurrentIndex(1)
+    iface._poll_plan_progress()
+    app.processEvents()
+
+    report = iface._progress_report
+    assert report.executed_runs > 0
+    assert strip._state == 'running'
+    assert strip.percent_label.text().endswith('%') and strip.percent_label.text() != '0%'
+    assert 0 < strip.progress_bar.value() < 1000
+    assert '已执行' in strip.detail_label.text()
+    assert '剩余电量' in strip.detail_label.text()
+
+    progress_cells = [
+        iface.plan_table.cellWidget(r, 4)
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
+    ]
+    statuses = {c._status for c in progress_cells}
+    assert 'done' in statuses
+    if partial_row is not None:
+        assert 'running' in statuses
+    # 行内进度条数值与已执行/计划一致
+    done_cell = next(c for c in progress_cells if c._status == 'done')
+    assert done_cell._bar.value() == 1000
+    assert done_cell._executed == done_cell._planned
+
+    # 4) 顺位模式分组头展示本段执行进度徽章
+    headers = [
+        iface.plan_table.cellWidget(r, 0)
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 0), PlanStageHeaderWidget)
+    ]
+    assert headers
+    header_badges = [h.progress_badge for h in headers if h.progress_badge is not None]
+    assert header_badges
+    assert all(b.text().startswith('本段') for b in header_badges)
+    assert any(b.text() == '本段已完成' for b in header_badges) or any(
+        '已执行' in b.text() for b in header_badges
+    )
+
+    # 5) 模拟全部完成：总览条切换为 100% 绿色完成态
+    for item in [*charge_cfg.plan_list, *hunt_cfg.plan_list]:
+        item.run_times = item.plan_times
+    iface._poll_plan_progress()
+    app.processEvents()
+    assert strip._state == 'done'
+    assert strip.percent_label.text() == '100%'
+    assert strip.progress_bar.value() == 1000
+    assert '全部完成' in strip.detail_label.text()
+
+    # 6) 改动核算方案但尚未重新写入：不再误用旧计划进度，提示先写入新方案
+    from cultivate_planner.core.models import CardSplitStrategy
+
+    iface._set_combo_by_data(iface.card_split_quick_combo, CardSplitStrategy.FIXED_1.value)
+    app.processEvents()
+    assert not iface._progress_report.is_tracked
+    assert strip._state == 'empty'
+    assert strip.percent_label.text() == '--'
+    assert '已变更' in strip.detail_label.text()
+    assert all(
+        iface.plan_table.cellWidget(r, 4)._status == 'untracked'
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
+    )
+
+    iface.close()
+    app.processEvents()
+
+
+def test_aggregate_plan_entries_refs_and_progress_sum_not_duplicated() -> None:
+    """回归：同聚合行的首个条目曾被重复计入 entry_refs，导致进度分子分母翻倍。"""
+    from types import SimpleNamespace
+
+    from cultivate_planner.bridge.plan_progress import build_plan_progress
+    from cultivate_planner.core.models import DungeonFarmEntry, PlanCalculationSummary
+    from cultivate_planner.ui.planner_interface import aggregate_plan_entries
+
+    def make_entry(card_num: str, plan_times: int) -> DungeonFarmEntry:
+        return DungeonFarmEntry(
+            target_plan='charge_plan',
+            category_name='实战模拟室',
+            mission_type_name='代理人技能',
+            mission_name='以太',
+            plan_times=plan_times,
+            card_num=card_num,
+            stamina_per_run=80,
+            total_stamina=80 * plan_times,
+            stage_key='agent:1',
+        )
+
+    summary = PlanCalculationSummary(
+        charge_plan_entries=[make_entry('4', 22), make_entry('2', 1)],
+        total_stamina=80 * 23,
+    )
+    rows = aggregate_plan_entries(summary)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.entry_refs == [('charge_plan', 0), ('charge_plan', 1)]
+    assert len(row.splits) == 2
+    assert row.total_runs == 23
+
+    live = [
+        SimpleNamespace(
+            plan_id='c1', run_times=13, plan_times=22, card_num='4',
+            category_name='实战模拟室', mission_type_name='代理人技能', mission_name='以太',
+        ),
+        SimpleNamespace(
+            plan_id='c2', run_times=0, plan_times=1, card_num='2',
+            category_name='实战模拟室', mission_type_name='代理人技能', mission_name='以太',
+        ),
+    ]
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=live),
+        managed_charge_ids=['c1', 'c2'],
+    )
+    assert report.sum_refs(row.entry_refs) == (13, 23, True)
+    assert report.executed_runs == 13
+    assert report.total_runs == 23
+    assert round(report.ratio * 100) == 57

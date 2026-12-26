@@ -138,6 +138,7 @@ class InstancePlannerState:
     managed_notorious_hunt_ids: list[str] = field(default_factory=list)
     last_sync_at: str = ''
     last_written_snapshot_at: str = ''
+    last_written_plan_hash: str = ''
 
     def ensure_priority_order(self, avatar_ids: Iterable[int] | None = None) -> list[int]:
         """整理并补齐代理人培养顺位列表（去重、保留既有顺位，缺失角色追加至末尾）。"""
@@ -324,6 +325,7 @@ class PlannerStateStore:
             managed_notorious_hunt_ids=[str(x) for x in raw.get('managed_notorious_hunt_ids') or []],
             last_sync_at=str(raw.get('last_sync_at') or ''),
             last_written_snapshot_at=str(raw.get('last_written_snapshot_at') or ''),
+            last_written_plan_hash=str(raw.get('last_written_plan_hash') or ''),
         )
 
     def save(self, instance_idx: int, state: InstancePlannerState) -> Path:
@@ -342,6 +344,7 @@ class PlannerStateStore:
             'managed_notorious_hunt_ids': list(state.managed_notorious_hunt_ids),
             'last_sync_at': state.last_sync_at,
             'last_written_snapshot_at': state.last_written_snapshot_at,
+            'last_written_plan_hash': state.last_written_plan_hash,
         }
         content = json.dumps(payload, ensure_ascii=False, indent=2)
         return _atomic_write_text(path, content, private=True)

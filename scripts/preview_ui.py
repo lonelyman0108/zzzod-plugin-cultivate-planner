@@ -205,6 +205,11 @@ def main() -> int:
         default='aggregate',
         help='排程策略（aggregate=合并总算 / sequential=按代理人顺位）',
     )
+    parser.add_argument(
+        '--simulate-progress',
+        action='store_true',
+        help='写入演示计划并模拟一条龙部分执行，用于预览刷本计划页执行进度',
+    )
     parser.add_argument('--screenshot', type=str, default='', help='无头渲染各分页截图至指定目录后退出')
     args = parser.parse_args()
 
@@ -257,6 +262,26 @@ def main() -> int:
         else PlanScheduleMode.AGGREGATE.value
     )
     iface._set_combo_by_data(iface.schedule_mode_quick_combo, target_sched)
+
+    if args.simulate_progress:
+        from cultivate_planner.ui.planner_interface import aggregate_plan_entries
+
+        iface._on_write_plans_clicked()
+        charge_cfg = ctx.run_context.get_config(app_id='charge_plan')
+        hunt_cfg = ctx.run_context.get_config(app_id='notorious_hunt')
+        agg_rows = aggregate_plan_entries(iface._last_summary) if iface._last_summary is not None else []
+        for row_idx, row in enumerate(agg_rows):
+            for target_plan, entry_idx in row.entry_refs:
+                if target_plan != 'charge_plan' or entry_idx >= len(charge_cfg.plan_list):
+                    continue
+                item = charge_cfg.plan_list[entry_idx]
+                if row_idx == 0:
+                    item.run_times = item.plan_times
+                elif row_idx <= 2 and item.plan_times > 1:
+                    item.run_times = max(1, item.plan_times // 2)
+        if hunt_cfg.plan_list and hunt_cfg.plan_list[0].plan_times > 1:
+            hunt_cfg.plan_list[0].run_times = 1
+        iface._refresh_live_progress(force=True)
 
     win.show()
     app.processEvents()
