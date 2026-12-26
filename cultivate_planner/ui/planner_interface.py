@@ -455,7 +455,6 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._snapshot_load_error: str = ''
         self._progress_report: PlanProgressReport = PlanProgressReport()
         self._progress_signature: tuple = ()
-        self._progress_timer: QTimer | None = None
 
     # ─── 顶层布局构建 ─────────────────────────────────────────
 
@@ -490,11 +489,6 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         layout.addWidget(self.pivot)
         layout.addWidget(self.stack, stretch=1)
-
-        self._progress_timer = QTimer(self)
-        self._progress_timer.setInterval(2000)
-        self._progress_timer.timeout.connect(self._poll_plan_progress)
-        self._progress_timer.start()
 
         if not self._theme_connected:
             qconfig.themeChanged.connect(self._on_theme_changed)
@@ -1383,16 +1377,15 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         mtime_ns = self._get_store().snapshot_mtime_ns(idx)
         if idx != self._loaded_instance_idx or mtime_ns != self._loaded_snapshot_mtime_ns:
             self._load_config_and_state()
+        else:
+            # 每次打开页面读取一次 OneDragon 实时进度（不再定时轮询）
+            self._refresh_live_progress()
 
     def on_interface_shown(self) -> None:
         VerticalScrollInterface.on_interface_shown(self)
-        if self._progress_timer is not None:
-            self._progress_timer.start()
         self._load_config_and_state()
 
     def on_interface_hidden(self) -> None:
-        if self._progress_timer is not None:
-            self._progress_timer.stop()
         VerticalScrollInterface.on_interface_hidden(self)
 
     def _load_config_and_state(self) -> None:
@@ -1795,13 +1788,6 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         scroll = self.plan_table.verticalScrollBar().value()
         self._render_plan_table()
         self.plan_table.verticalScrollBar().setValue(scroll)
-
-    def _poll_plan_progress(self) -> None:
-        if self._loading_ui or self._last_summary is None:
-            return
-        if self.stack.currentIndex() != 1:
-            return
-        self._refresh_live_progress()
 
     def _on_pivot_item_changed(self, key: str) -> None:
         if key == 'plans' and not self._loading_ui and self._last_summary is not None:

@@ -1088,6 +1088,7 @@ def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, mo
     iface._on_write_plans_clicked()
     app.processEvents()
     strip = iface.plan_progress_strip
+    assert not hasattr(iface, '_progress_timer')  # 已移除 2 秒定时轮询，改为打开/手动刷新
     assert iface._progress_report.is_tracked
     assert strip._state == 'pending'
     assert strip.percent_label.text() == '0%'
@@ -1125,7 +1126,7 @@ def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, mo
 
     iface.pivot.setCurrentItem('plans')
     iface.stack.setCurrentIndex(1)
-    iface._poll_plan_progress()
+    iface.plan_progress_strip.refresh_btn.click()
     app.processEvents()
 
     report = iface._progress_report
@@ -1167,7 +1168,7 @@ def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, mo
     # 5) 模拟全部完成：总览条切换为 100% 绿色完成态
     for item in [*charge_cfg.plan_list, *hunt_cfg.plan_list]:
         item.run_times = item.plan_times
-    iface._poll_plan_progress()
+    iface.plan_progress_strip.refresh_btn.click()
     app.processEvents()
     assert strip._state == 'done'
     assert strip.percent_label.text() == '100%'
