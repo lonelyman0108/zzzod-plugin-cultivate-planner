@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -1309,6 +1310,234 @@ class PriorityAgentCard(QFrame):
         )
 
 
+class PlanProgressStrip(QFrame):
+    """Tab 2 刷本计划顶部执行进度总览条：总进度条、百分比、场次/电量明细与刷新按钮。"""
+
+    refresh_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName('plannerProgressStrip')
+        self._state: str = 'empty'
+        self._ratio: float = 0.0
+        self._percent_text: str = '--'
+        self.setMinimumHeight(46)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._stripe = QFrame(self)
+        self._stripe.setObjectName('plannerProgressStripe')
+        self._stripe.setFixedWidth(4)
+        outer.addWidget(self._stripe)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(12, 6, 10, 6)
+        body.setSpacing(10)
+
+        self.title_label = QLabel('执行进度', self)
+        self.title_label.setObjectName('plannerProgressTitle')
+        body.addWidget(self.title_label)
+
+        self.percent_label = QLabel('--', self)
+        self.percent_label.setObjectName('plannerProgressPercent')
+        self.percent_label.setFixedWidth(48)
+        self.percent_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        body.addWidget(self.percent_label)
+
+        self.progress_bar = QProgressBar(self)
+        self.progress_bar.setObjectName('plannerPlanProgressBar')
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setFixedSize(156, 10)
+        body.addWidget(self.progress_bar)
+
+        self.detail_label = QLabel('', self)
+        self.detail_label.setObjectName('plannerProgressDetail')
+        self.detail_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        body.addWidget(self.detail_label, stretch=1)
+
+        self.refresh_btn = PushButton(FluentIcon.SYNC, '刷新进度', self)
+        self.refresh_btn.setFixedHeight(28)
+        self.refresh_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.refresh_btn.clicked.connect(self.refresh_requested.emit)
+        body.addWidget(self.refresh_btn)
+
+        outer.addLayout(body, stretch=1)
+        self.refresh_theme()
+
+    def set_progress(self, *, state: str, ratio: float, detail: str) -> None:
+        """更新进度展示：state 取 empty / pending / running / done。"""
+        self._state = state if state in ('empty', 'pending', 'running', 'done') else 'empty'
+        self._ratio = min(1.0, max(0.0, float(ratio)))
+        if self._state == 'empty':
+            self._percent_text = '--'
+            bar_value = 0
+        elif self._state == 'done':
+            self._percent_text = '100%'
+            bar_value = 1000
+        else:
+            pct = round(self._ratio * 100)
+            if self._state == 'running':
+                pct = max(1, min(99, pct))
+            self._percent_text = f'{pct}%'
+            bar_value = round(self._ratio * 1000)
+        self.percent_label.setText(self._percent_text)
+        self.progress_bar.setValue(bar_value)
+        self.detail_label.setText(detail)
+        self.detail_label.setToolTip(detail)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        pal = get_palette()
+        tone = {'empty': 'muted', 'pending': 'blue', 'running': 'blue', 'done': 'green'}.get(self._state, 'muted')
+        spec = pal.tones.get(tone, pal.tones['muted'])
+        self.setStyleSheet(
+            f'QFrame#plannerProgressStrip {{'
+            f' background-color: {pal.subtle_bg};'
+            f' border: 1px solid {pal.subtle_border};'
+            f' border-radius: 8px;'
+            f'}}'
+        )
+        self._stripe.setStyleSheet(
+            f'QFrame#plannerProgressStripe {{'
+            f' background-color: {spec.accent};'
+            f' border: none;'
+            f' border-top-left-radius: 7px;'
+            f' border-bottom-left-radius: 7px;'
+            f'}}'
+        )
+        self.title_label.setStyleSheet(
+            f'QLabel#plannerProgressTitle {{'
+            f' color: {pal.text_primary}; font-size: 12.5px; font-weight: 700;'
+            f' background: transparent; border: none;'
+            f'}}'
+        )
+        self.percent_label.setStyleSheet(
+            f'QLabel#plannerProgressPercent {{'
+            f' color: {spec.text}; font-size: 17px; font-weight: 700;'
+            f' background: transparent; border: none;'
+            f'}}'
+        )
+        self.progress_bar.setStyleSheet(
+            f'QProgressBar#plannerPlanProgressBar {{'
+            f' background-color: {pal.card_bg};'
+            f' border: 1px solid {pal.divider};'
+            f' border-radius: 5px;'
+            f'}}'
+            f'QProgressBar#plannerPlanProgressBar::chunk {{'
+            f' background-color: {spec.accent};'
+            f' border-radius: 4px;'
+            f'}}'
+        )
+        self.detail_label.setStyleSheet(
+            f'QLabel#plannerProgressDetail {{'
+            f' color: {pal.text_secondary}; font-size: 12px;'
+            f' background: transparent; border: none;'
+            f'}}'
+        )
+
+
+class PlanProgressCell(QWidget):
+    """Tab 2 刷本计划「执行进度」单元格：场次分数 + 百分比 + 细进度条。"""
+
+    def __init__(
+        self,
+        executed: int,
+        planned: int,
+        *,
+        tracked: bool,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setStyleSheet('background: transparent; border: none;')
+        self._executed = max(0, int(executed))
+        self._planned = max(0, int(planned))
+        self._tracked = bool(tracked)
+
+        if not self._tracked or self._planned <= 0:
+            self._status = 'untracked'
+            main_text = '未写入'
+            pct_text = ''
+            ratio = 0.0
+            tooltip = '当前核算条目尚未写入一条龙计划，写入后显示执行进度'
+        elif self._executed >= self._planned:
+            self._status = 'done'
+            main_text = f'{self._planned} / {self._planned} 场'
+            pct_text = '100%'
+            ratio = 1.0
+            tooltip = f'已完成全部 {self._planned} 场'
+        elif self._executed <= 0:
+            self._status = 'pending'
+            main_text = f'0 / {self._planned} 场'
+            pct_text = '0%'
+            ratio = 0.0
+            tooltip = f'尚未开始执行，计划 {self._planned} 场'
+        else:
+            self._status = 'running'
+            main_text = f'{self._executed} / {self._planned} 场'
+            ratio = self._executed / self._planned
+            pct_text = f'{max(1, min(99, round(ratio * 100)))}%'
+            tooltip = f'已执行 {self._executed} 场，计划 {self._planned} 场，剩余 {self._planned - self._executed} 场'
+
+        self._ratio = ratio
+        self.setToolTip(tooltip)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(5)
+        lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(4)
+        self._main_lbl = QLabel(main_text, self)
+        self._main_lbl.setToolTip(tooltip)
+        top.addWidget(self._main_lbl)
+        top.addStretch(1)
+        self._pct_lbl = QLabel(pct_text, self)
+        self._pct_lbl.setToolTip(tooltip)
+        top.addWidget(self._pct_lbl)
+        lay.addLayout(top)
+
+        self._bar = QProgressBar(self)
+        self._bar.setObjectName('plannerRowProgressBar')
+        self._bar.setRange(0, 1000)
+        self._bar.setValue(round(ratio * 1000))
+        self._bar.setTextVisible(False)
+        self._bar.setFixedHeight(7)
+        self._bar.setToolTip(tooltip)
+        lay.addWidget(self._bar)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        pal = get_palette()
+        tone = {'untracked': 'muted', 'pending': 'muted', 'running': 'blue', 'done': 'green'}.get(
+            self._status, 'muted'
+        )
+        spec = pal.tones.get(tone, pal.tones['muted'])
+        text_color = pal.text_muted if self._status in ('untracked', 'pending') else spec.text
+        self._main_lbl.setStyleSheet(
+            f'color: {text_color}; font-size: 12px; font-weight: 600; background: transparent; border: none;'
+        )
+        self._pct_lbl.setStyleSheet(
+            f'color: {text_color}; font-size: 11px; font-weight: 600; background: transparent; border: none;'
+        )
+        self._bar.setStyleSheet(
+            f'QProgressBar#plannerRowProgressBar {{'
+            f' background-color: {pal.card_bg};'
+            f' border: 1px solid {pal.divider};'
+            f' border-radius: 3px;'
+            f'}}'
+            f'QProgressBar#plannerRowProgressBar::chunk {{'
+            f' background-color: {spec.accent};'
+            f' border-radius: 2px;'
+            f'}}'
+        )
+
+
 class PlanStageHeaderWidget(QFrame):
     """Tab 2 刷本计划的跨列分组头行（标识代理人顺位阶段或全局沉底阶段）。"""
 
@@ -1322,6 +1551,8 @@ class PlanStageHeaderWidget(QFrame):
         status_tone: str = 'muted',
         metrics_text: str = '',
         accent_tone: str = 'blue',
+        progress_text: str = '',
+        progress_tone: str = 'muted',
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -1329,6 +1560,7 @@ class PlanStageHeaderWidget(QFrame):
         self._accent_tone = accent_tone
         self._lead_tone = lead_tone
         self._status_tone = status_tone
+        self._progress_tone = progress_tone
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1364,6 +1596,14 @@ class PlanStageHeaderWidget(QFrame):
         if self.status_badge is not None:
             body.addWidget(self.status_badge)
 
+        self.progress_badge = (
+            BadgeLabel(progress_text, tone=progress_tone, compact=True, parent=self)
+            if progress_text
+            else None
+        )
+        if self.progress_badge is not None:
+            body.addWidget(self.progress_badge)
+
         self.metrics_label = QLabel(metrics_text, self) if metrics_text else None
         if self.metrics_label is not None:
             body.addWidget(self.metrics_label)
@@ -1395,6 +1635,8 @@ class PlanStageHeaderWidget(QFrame):
             )
         if self.status_badge is not None:
             self.status_badge.refresh_theme()
+        if self.progress_badge is not None:
+            self.progress_badge.refresh_theme()
         if self.metrics_label is not None:
             self.metrics_label.setStyleSheet(
                 f'color: {pal.text_secondary}; font-size: 12px; font-weight: 600; background: transparent; border: none;'
