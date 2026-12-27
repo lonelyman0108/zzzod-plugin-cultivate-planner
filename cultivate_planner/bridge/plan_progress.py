@@ -1,9 +1,10 @@
 """从 OneDragon 实时计划配置读取本插件托管条目的执行进度。
 
 数据来源为同进程 `ChargePlanConfig` / `NotoriousHuntConfig` 的 `plan_list`：
-- 仅统计 `plan_id` 属于本插件托管列表的条目，手动添加的计划不纳入进度；
-- 按副本字段（优先完整签名，其次兼容手动修改次数的宽松签名）将核算条目与托管条目一一对应；
-- 每条进度取 `run_times / plan_times`，用于刷本计划页顶部总进度、行内进度与分组头进度。
+- 优先按最近一次写入记录的 1:1 `plan_id` 映射精确查表，彻底避免改次数、改卡数、重排、
+  顺位共享副本及 `APPEND` 追加批次带来的错配；
+- 仅在升级老状态缺少 1:1 映射时回退多趟签名匹配（先全量精确，再保卡数放宽次数，最后放宽卡数）；
+- 统计总进度与分段进度时自动处理深度追猎双队列重叠场次，并区分未收录跳过项与已从一条龙移除项。
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
+
+from ..core.models import COMBAT_SIM_STAMINA_PER_CARD
 
 
 @dataclass
@@ -22,6 +25,12 @@ class EntryProgress:
     planned_runs: int = 0
     matched: bool = False
     plan_id: str = ''
+    skipped: bool = False
+    stamina_per_run: int = 0
+    live_stamina_per_run: int = 0
+    category_name: str = ''
+    mission_type_name: str = ''
+    stage_key: str = ''
 
     @property
     def remaining_runs(self) -> int:
@@ -36,23 +45,96 @@ def _normalize_category(entry: Any) -> str:
     return str(getattr(entry, 'category_name', '') or '')
 
 
-def _signature(entry: Any, *, relaxed: bool = False) -> tuple[str, str, str, str, int]:
-    """生成用于匹配的副本签名；非实战模拟室忽略卡数与关卡名差异。"""
+def _signature(entry: Any, *, mode: str = 'exact') -> tuple[str, str, str, str, int]:
+    """生成用于兜底匹配的副本签名。
+
+    mode:
+      - `exact`: 完整匹配分类、副本类型、关卡名、卡数、计划次数；
+      - `keep_card`: 忽略计划次数，保留实战模拟室卡数；
+      - `relaxed`: 同时忽略计划次数与卡数。
+    """
     category = _normalize_category(entry)
     mission_type = str(getattr(entry, 'mission_type_name', '') or '')
     mission_name = str(getattr(entry, 'mission_name', '') or '') if category == '实战模拟室' else ''
-    if relaxed:
+    if mode == 'relaxed':
         return (category, mission_type, mission_name, '', 0)
     card_num = str(getattr(entry, 'card_num', '') or '') if category == '实战模拟室' else ''
+    if mode == 'keep_card':
+        return (category, mission_type, mission_name, card_num, 0)
     plan_times = int(getattr(entry, 'plan_times', 0) or 0)
     return (category, mission_type, mission_name, card_num, plan_times)
 
 
-def _match_entries(
+def _resolve_live_stamina_per_run(entry: Any, live_item: Any | None) -> int:
+    planned_stamina = max(0, int(getattr(entry, 'stamina_per_run', 0) or 0))
+    if live_item is None:
+        return planned_stamina
+    if _normalize_category(entry) == '实战模拟室':
+        raw_card = str(getattr(live_item, 'card_num', '') or '').strip()
+        if raw_card.isdigit():
+            cards = int(raw_card)
+            if 1 <= cards <= 5:
+                return cards * COMBAT_SIM_STAMINA_PER_CARD
+    return planned_stamina
+
+
+def _make_entry_progress(
+    entry: Any,
+    live_item: Any | None,
+    *,
+    matched: bool,
+    plan_id: str = '',
+    skipped: bool = False,
+) -> EntryProgress:
+    planned = max(0, int(getattr(entry, 'plan_times', 0) or 0))
+    run_times = max(0, int(getattr(live_item, 'run_times', 0) or 0)) if (matched and live_item is not None) else 0
+    executed = min(run_times, planned) if (matched and planned > 0) else 0
+    stamina_per_run = max(0, int(getattr(entry, 'stamina_per_run', 0) or 0))
+    return EntryProgress(
+        executed_runs=executed,
+        planned_runs=planned,
+        matched=matched,
+        plan_id=plan_id,
+        skipped=skipped,
+        stamina_per_run=stamina_per_run,
+        live_stamina_per_run=_resolve_live_stamina_per_run(entry, live_item if matched else None),
+        category_name=_normalize_category(entry),
+        mission_type_name=str(getattr(entry, 'mission_type_name', '') or ''),
+        stage_key=str(getattr(entry, 'stage_key', '') or ''),
+    )
+
+
+def _match_entries_by_written_ids(
+    entries: list[Any],
+    live_items: list[Any],
+    written_ids: list[str],
+) -> list[EntryProgress]:
+    live_by_id: dict[str, Any] = {}
+    for item in live_items:
+        pid = str(getattr(item, 'plan_id', '') or '')
+        if pid and pid not in live_by_id:
+            live_by_id[pid] = item
+
+    result: list[EntryProgress] = []
+    for entry, pid in zip(entries, written_ids):
+        pid_str = str(pid or '')
+        if not pid_str:
+            result.append(_make_entry_progress(entry, None, matched=False, plan_id='', skipped=True))
+            continue
+        live_item = live_by_id.get(pid_str)
+        if live_item is None:
+            result.append(_make_entry_progress(entry, None, matched=False, plan_id=pid_str, skipped=False))
+            continue
+        result.append(_make_entry_progress(entry, live_item, matched=True, plan_id=pid_str, skipped=False))
+    return result
+
+
+def _match_entries_by_signature(
     entries: list[Any],
     live_items: list[Any],
     managed_ids: list[str] | None,
 ) -> list[EntryProgress]:
+    """多趟签名兜底匹配（仅在缺少 1:1 写入映射的老状态下启用）。"""
     managed = {str(pid) for pid in (managed_ids or []) if pid}
     candidates = (
         [item for item in live_items if str(getattr(item, 'plan_id', '') or '') in managed]
@@ -60,38 +142,86 @@ def _match_entries(
         else []
     )
     used = [False] * len(candidates)
-    result: list[EntryProgress] = []
+    matched_items: list[Any | None] = [None] * len(entries)
 
-    for entry in entries:
-        planned = max(0, int(getattr(entry, 'plan_times', 0) or 0))
-        matched_idx = -1
-        for relaxed in (False, True):
-            target = _signature(entry, relaxed=relaxed)
-            for idx, item in enumerate(candidates):
-                if used[idx]:
+    for mode in ('exact', 'keep_card', 'relaxed'):
+        for entry_idx, entry in enumerate(entries):
+            if matched_items[entry_idx] is not None:
+                continue
+            target = _signature(entry, mode=mode)
+            for cand_idx, item in enumerate(candidates):
+                if used[cand_idx]:
                     continue
-                if _signature(item, relaxed=relaxed) == target:
-                    matched_idx = idx
+                if _signature(item, mode=mode) == target:
+                    used[cand_idx] = True
+                    matched_items[entry_idx] = item
                     break
-            if matched_idx >= 0:
-                break
 
-        if matched_idx < 0:
-            result.append(EntryProgress(executed_runs=0, planned_runs=planned, matched=False))
-            continue
-
-        used[matched_idx] = True
-        item = candidates[matched_idx]
-        run_times = max(0, int(getattr(item, 'run_times', 0) or 0))
-        result.append(
-            EntryProgress(
-                executed_runs=min(run_times, planned) if planned > 0 else 0,
-                planned_runs=planned,
-                matched=True,
-                plan_id=str(getattr(item, 'plan_id', '') or ''),
-            )
-        )
+    result: list[EntryProgress] = []
+    for entry, item in zip(entries, matched_items):
+        if item is None:
+            result.append(_make_entry_progress(entry, None, matched=False))
+        else:
+            pid = str(getattr(item, 'plan_id', '') or '')
+            result.append(_make_entry_progress(entry, item, matched=True, plan_id=pid))
     return result
+
+
+def _match_entries(
+    entries: list[Any],
+    live_items: list[Any],
+    managed_ids: list[str] | None,
+    written_ids: list[str] | None = None,
+) -> list[EntryProgress]:
+    if written_ids is not None and len(written_ids) == len(entries) and len(entries) > 0:
+        return _match_entries_by_written_ids(entries, live_items, written_ids)
+    return _match_entries_by_signature(entries, live_items, managed_ids)
+
+
+def _aggregate_run_counts(
+    charge_items: list[EntryProgress],
+    hunt_items: list[EntryProgress],
+    *,
+    matched_only: bool = False,
+) -> tuple[int, int]:
+    """汇总 `(已执行场次, 计划场次)`，自动合并同阶段同首领的「恶名狩猎」与「深度追猎」重叠场次。"""
+    deep_by_key: dict[tuple[str, str], list[EntryProgress]] = {}
+    hunt_by_key: dict[tuple[str, str], list[EntryProgress]] = {}
+    regular_charge: list[EntryProgress] = []
+
+    for prog in charge_items:
+        if matched_only and not prog.matched:
+            continue
+        if prog.category_name == '恶名狩猎':
+            key = (prog.stage_key, prog.mission_type_name)
+            deep_by_key.setdefault(key, []).append(prog)
+        else:
+            regular_charge.append(prog)
+
+    for prog in hunt_items:
+        if matched_only and not prog.matched:
+            continue
+        key = (prog.stage_key, prog.mission_type_name)
+        hunt_by_key.setdefault(key, []).append(prog)
+
+    executed = sum(p.executed_runs for p in regular_charge)
+    planned = sum(p.planned_runs for p in regular_charge)
+
+    all_boss_keys = set(deep_by_key.keys()) | set(hunt_by_key.keys())
+    for key in all_boss_keys:
+        deep_list = deep_by_key.get(key, [])
+        hunt_list = hunt_by_key.get(key, [])
+        deep_planned = sum(p.planned_runs for p in deep_list)
+        deep_exec = sum(p.executed_runs for p in deep_list)
+        hunt_planned = sum(p.planned_runs for p in hunt_list)
+        hunt_exec = sum(p.executed_runs for p in hunt_list)
+        # 同一首领的恶名狩猎条目已涵盖全部材料缺口，深度追猎为其付费加速子集
+        combined_planned = max(hunt_planned, deep_planned)
+        combined_exec = min(combined_planned, hunt_exec + deep_exec) if combined_planned > 0 else 0
+        planned += combined_planned
+        executed += combined_exec
+
+    return executed, planned
 
 
 @dataclass
@@ -102,26 +232,43 @@ class PlanProgressReport:
     hunt: list[EntryProgress] = field(default_factory=list)
     total_stamina: int = 0
     executed_stamina: int = 0
+    tracked_stamina: int = 0
 
     @property
     def total_runs(self) -> int:
-        return sum(p.planned_runs for p in (*self.charge, *self.hunt))
+        _, planned = _aggregate_run_counts(self.charge, self.hunt, matched_only=self.is_tracked)
+        return planned
 
     @property
     def executed_runs(self) -> int:
-        return sum(p.executed_runs for p in (*self.charge, *self.hunt))
+        executed, _ = _aggregate_run_counts(self.charge, self.hunt, matched_only=self.is_tracked)
+        return executed
 
     @property
     def remaining_runs(self) -> int:
         return max(0, self.total_runs - self.executed_runs)
 
     @property
+    def effective_total_stamina(self) -> int:
+        return self.tracked_stamina if self.is_tracked else self.total_stamina
+
+    @property
     def remaining_stamina(self) -> int:
-        return max(0, self.total_stamina - self.executed_stamina)
+        return max(0, self.effective_total_stamina - self.executed_stamina)
 
     @property
     def tracked_entries(self) -> int:
         return sum(1 for p in (*self.charge, *self.hunt) if p.matched)
+
+    @property
+    def skipped_entries(self) -> int:
+        return sum(1 for p in (*self.charge, *self.hunt) if p.skipped)
+
+    @property
+    def missing_entries(self) -> int:
+        if not self.is_tracked:
+            return 0
+        return sum(1 for p in (*self.charge, *self.hunt) if (not p.matched and not p.skipped))
 
     @property
     def total_entries(self) -> int:
@@ -144,25 +291,36 @@ class PlanProgressReport:
             return items[index]
         return EntryProgress()
 
-    def sum_refs(self, refs: list[tuple[str, int]]) -> tuple[int, int, bool]:
+    def sum_refs(self, refs: list[tuple[str, int]], *, dedup_deep_pursuit: bool = False) -> tuple[int, int, bool]:
         """汇总一组 `(target_plan, index)` 条目的 `(已执行场次, 计划场次, 是否已写入)`。"""
-        executed = 0
-        planned = 0
-        tracked = False
+        progs: list[tuple[str, EntryProgress]] = []
         for target_plan, index in refs:
-            prog = self.entry_progress(target_plan, index)
-            executed += prog.executed_runs
-            planned += prog.planned_runs
-            tracked = tracked or prog.matched
+            progs.append((target_plan, self.entry_progress(target_plan, index)))
+        tracked = any(p.matched for _, p in progs)
+        if not dedup_deep_pursuit:
+            executed = sum(p.executed_runs for _, p in progs if (p.matched or not tracked))
+            planned = sum(p.planned_runs for _, p in progs if (p.matched or not tracked))
+            return executed, planned, tracked
+        c_list = [p for tp, p in progs if tp == 'charge_plan']
+        h_list = [p for tp, p in progs if tp != 'charge_plan']
+        executed, planned = _aggregate_run_counts(c_list, h_list, matched_only=tracked)
         return executed, planned, tracked
 
-    def signature(self) -> tuple[tuple[bool, int, int], ...]:
-        """用于判断轮询时进度是否发生变化的轻量签名。"""
-        return tuple((p.matched, p.executed_runs, p.planned_runs) for p in (*self.charge, *self.hunt))
+    def refs_all_skipped(self, refs: list[tuple[str, int]]) -> bool:
+        progs = [self.entry_progress(tp, idx) for tp, idx in refs]
+        return bool(progs) and all(p.skipped for p in progs)
+
+    def signature(self) -> tuple[tuple[bool, bool, int, int, int], ...]:
+        """用于判断刷新时进度是否发生变化的轻量签名。"""
+        return tuple(
+            (p.matched, p.skipped, p.executed_runs, p.planned_runs, p.live_stamina_per_run)
+            for p in (*self.charge, *self.hunt)
+        )
 
 
 def compute_plan_fingerprint(summary: Any) -> str:
     """计算当前核算结果的稳定指纹，用于判断页面展示的方案是否已写入一条龙。"""
+
     def _entry_row(entry: Any) -> list[Any]:
         return [
             str(getattr(entry, 'target_plan', '') or ''),
@@ -189,6 +347,8 @@ def build_plan_progress(
     hunt_config: Any = None,
     managed_charge_ids: list[str] | None = None,
     managed_hunt_ids: list[str] | None = None,
+    written_charge_ids: list[str] | None = None,
+    written_hunt_ids: list[str] | None = None,
 ) -> PlanProgressReport:
     """根据核算汇总与 OneDragon 实时计划配置构建执行进度报告。"""
     charge_entries = list(getattr(summary, 'charge_plan_entries', []) or [])
@@ -196,19 +356,30 @@ def build_plan_progress(
     charge_live = list(getattr(charge_config, 'plan_list', []) or [])
     hunt_live = list(getattr(hunt_config, 'plan_list', []) or [])
 
-    charge = _match_entries(charge_entries, charge_live, managed_charge_ids)
-    hunt = _match_entries(hunt_entries, hunt_live, managed_hunt_ids)
+    charge = _match_entries(charge_entries, charge_live, managed_charge_ids, written_charge_ids)
+    hunt = _match_entries(hunt_entries, hunt_live, managed_hunt_ids, written_hunt_ids)
 
     total_stamina = max(0, int(getattr(summary, 'total_stamina', 0) or 0))
+    tracked_stamina = 0
     executed_stamina = 0
     for entry, prog in zip(charge_entries, charge):
-        stamina_per_run = max(0, int(getattr(entry, 'stamina_per_run', 0) or 0))
-        executed_stamina += min(prog.executed_runs, prog.planned_runs) * stamina_per_run
-    executed_stamina = min(executed_stamina, total_stamina)
+        entry_total = max(
+            0,
+            int(getattr(entry, 'total_stamina', 0) or 0)
+            or (prog.planned_runs * prog.stamina_per_run),
+        )
+        if prog.matched:
+            tracked_stamina += entry_total
+            per_run = prog.live_stamina_per_run or prog.stamina_per_run
+            executed_stamina += min(entry_total, prog.executed_runs * per_run)
+
+    cap_stamina = tracked_stamina if tracked_stamina > 0 else total_stamina
+    executed_stamina = min(executed_stamina, cap_stamina)
 
     return PlanProgressReport(
         charge=charge,
         hunt=hunt,
         total_stamina=total_stamina,
         executed_stamina=executed_stamina,
+        tracked_stamina=tracked_stamina,
     )

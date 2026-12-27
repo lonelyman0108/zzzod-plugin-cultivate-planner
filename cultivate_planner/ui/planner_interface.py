@@ -18,8 +18,8 @@ from typing import Any
 from one_dragon.base.operation.application.application_const import DEFAULT_GROUP_ID
 from one_dragon_qt.services.app_setting.app_setting_provider import GroupIdMixin
 from one_dragon_qt.widgets.vertical_scroll_interface import VerticalScrollInterface
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -42,7 +42,6 @@ from qfluentwidgets import (
     ComboBox,
     DropDownPushButton,
     FluentIcon,
-    HyperlinkButton,
     InfoBar,
     InfoBarPosition,
     MessageBox,
@@ -131,6 +130,7 @@ from .styles import (
     make_vdivider,
 )
 from .target_edit_dialog import TargetEditDialog
+from .userscript_guide_dialog import UserscriptGuideDialog
 
 CATEGORY_DISPLAY_NAMES: dict[str, str] = {
     'denny': '丁尼',
@@ -453,9 +453,13 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._daily_reset_warning_active: bool = False
         self._loaded_instance_idx: int | None = None
         self._loaded_snapshot_mtime_ns: int | None = None
+        self._loaded_state_mtime_ns: int | None = None
         self._snapshot_load_error: str = ''
         self._progress_report: PlanProgressReport = PlanProgressReport()
         self._progress_signature: tuple = ()
+        self._progress_loop_hint: str = ''
+        self._last_agg_rows: list[_AggregatedDungeon] = []
+        self._last_plan_fingerprint: str = ''
 
     # ─── 顶层布局构建 ─────────────────────────────────────────
 
@@ -512,7 +516,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         v.setContentsMargins(16, 14, 16, 14)
         v.setSpacing(10)
 
-        # 第 1 行：主标题 + 账号状态徽章 + 官方养成页入口 + 右侧 3 个操作按钮
+        # 第 1 行：主标题 + 账号状态徽章 + 右侧 3 个操作按钮
         top_row = QHBoxLayout()
         top_row.setSpacing(10)
 
@@ -522,21 +526,6 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.status_badge = BadgeLabel('未导入快照', tone='muted', parent=card)
         top_row.addWidget(self.status_badge)
         top_row.addStretch(1)
-
-        self.official_guide_label = CaptionLabel('官方养成页', card)
-        self.official_guide_label.setToolTip('在浏览器打开绝区零官方养成指南页运行采集器')
-        top_row.addWidget(self.official_guide_label)
-
-        self.official_cn_link = HyperlinkButton(const.OFFICIAL_GUIDE_CN_URL, '国服', card)
-        self.official_cn_link.setToolTip(f'打开国服官方养成指南页：{const.OFFICIAL_GUIDE_CN_URL}')
-        top_row.addWidget(self.official_cn_link)
-
-        self.official_guide_sep = CaptionLabel('·', card)
-        top_row.addWidget(self.official_guide_sep)
-
-        self.official_global_link = HyperlinkButton(const.OFFICIAL_GUIDE_GLOBAL_URL, '国际服', card)
-        self.official_global_link.setToolTip(f'打开国际服官方养成指南页：{const.OFFICIAL_GUIDE_GLOBAL_URL}')
-        top_row.addWidget(self.official_global_link)
 
         self.paste_import_btn = PushButton(FluentIcon.PASTE, '从剪贴板导入', card)
         self.paste_import_btn.clicked.connect(self._on_import_from_clipboard)
@@ -552,10 +541,38 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         top_row.addWidget(self.write_plan_btn)
         v.addLayout(top_row)
 
-        # 第 2 行：独立关键库存信息条
+        # 第 2 行：独立关键库存信息条 + 右侧官方养成页与脚本配置下拉入口
         self.inventory_strip = InventoryStrip(card)
+        self.official_guide_btn = DropDownPushButton(FluentIcon.GLOBE, '养成页与脚本', self.inventory_strip)
+        self.official_guide_btn.setFixedHeight(28)
+        self.official_guide_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.official_guide_btn.setToolTip('打开绝区零官方养成指南页（国服 / 国际服）或配置浏览器采集脚本')
+        guide_menu = RoundMenu(parent=self.official_guide_btn)
+        self.official_cn_action = Action(
+            FluentIcon.LINK,
+            '打开国服养成页（米游社）',
+            triggered=lambda _c=False: QDesktopServices.openUrl(QUrl(const.OFFICIAL_GUIDE_CN_URL)),
+        )
+        self.official_cn_action.setData(const.OFFICIAL_GUIDE_CN_URL)
+        self.official_global_action = Action(
+            FluentIcon.LINK,
+            '打开国际服养成页（HoYoLAB）',
+            triggered=lambda _c=False: QDesktopServices.openUrl(QUrl(const.OFFICIAL_GUIDE_GLOBAL_URL)),
+        )
+        self.official_global_action.setData(const.OFFICIAL_GUIDE_GLOBAL_URL)
+        self.install_userscript_action = Action(
+            FluentIcon.DOWNLOAD,
+            '安装 / 配置采集脚本...',
+            triggered=lambda _c=False: self._on_open_userscript_guide(),
+        )
+        guide_menu.addAction(self.official_cn_action)
+        guide_menu.addAction(self.official_global_action)
+        guide_menu.addSeparator()
+        guide_menu.addAction(self.install_userscript_action)
+        self.official_guide_btn.setMenu(guide_menu)
+        self.inventory_strip.set_trailing_widget(self.official_guide_btn)
         self.inventory_strip.set_empty_hint(
-            '尚未导入养成快照。请在浏览器官方养成页完成「采集快照数据」与「复制快照 JSON」，再点击右上角「从剪贴板导入」。'
+            '尚未导入养成快照。首次使用请点击右侧「养成页与脚本 → 安装 / 配置采集脚本」完成配置，采集复制后点击「从剪贴板导入」。'
         )
         v.addWidget(self.inventory_strip)
 
@@ -885,16 +902,17 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         hdr = self.plan_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.plan_table.setColumnWidth(0, 90)
+        self.plan_table.setColumnWidth(0, 84)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        self.plan_table.setColumnWidth(1, 186)
+        self.plan_table.setColumnWidth(1, 178)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.plan_table.setColumnWidth(2, 190)
+        self.plan_table.setColumnWidth(2, 178)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        self.plan_table.setColumnWidth(3, 112)
+        self.plan_table.setColumnWidth(3, 110)
         hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.plan_table.setColumnWidth(4, 126)
+        self.plan_table.setColumnWidth(4, 104)
         hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.plan_table.setColumnHidden(4, True)
         self.plan_table.setMinimumHeight(380)
         v.addWidget(self.plan_table, stretch=1)
         return card
@@ -1281,6 +1299,12 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._store = PlannerStateStore(data_dir)
         return self._store
 
+    def _save_state(self, instance_idx: int | None = None) -> None:
+        idx = self.ctx.current_instance_idx if instance_idx is None else instance_idx
+        store = self._get_store()
+        store.save(idx, self._state)
+        self._loaded_state_mtime_ns = store.state_mtime_ns(idx)
+
     def _current_weapon_policy(self) -> WeaponPlanPolicy:
         raw = str(self.weapon_policy_combo.currentData() or WeaponPlanPolicy.SIGNATURE_ONLY.value)
         if raw in (m.value for m in WeaponPlanPolicy):
@@ -1382,6 +1406,15 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.priority_summary_strip.setVisible(is_sequential)
         self.target_view_stack.setCurrentIndex(1 if self._is_priority_workbench_active() else 0)
 
+    def _has_external_state_or_snapshot_change(self) -> bool:
+        idx = self.ctx.current_instance_idx
+        store = self._get_store()
+        return (
+            idx != self._loaded_instance_idx
+            or store.snapshot_mtime_ns(idx) != self._loaded_snapshot_mtime_ns
+            or store.state_mtime_ns(idx) != self._loaded_state_mtime_ns
+        )
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._init:
@@ -1389,20 +1422,15 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             return
         if self._loading_ui:
             return
-        idx = self.ctx.current_instance_idx
-        mtime_ns = self._get_store().snapshot_mtime_ns(idx)
-        if idx != self._loaded_instance_idx or mtime_ns != self._loaded_snapshot_mtime_ns:
+        if self._has_external_state_or_snapshot_change():
             self._load_config_and_state()
         else:
-            # 每次打开页面读取一次 OneDragon 实时进度（不再定时轮询）
+            # 每次打开页面读取一次 OneDragon 实时进度（不做定时轮询）
             self._refresh_live_progress()
 
     def on_interface_shown(self) -> None:
         VerticalScrollInterface.on_interface_shown(self)
         self._load_config_and_state()
-
-    def on_interface_hidden(self) -> None:
-        VerticalScrollInterface.on_interface_hidden(self)
 
     def _load_config_and_state(self) -> None:
         self._loading_ui = True
@@ -1419,6 +1447,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._snapshot_load_error = store.last_snapshot_error
             self._loaded_instance_idx = idx
             self._loaded_snapshot_mtime_ns = store.snapshot_mtime_ns(idx)
+            self._loaded_state_mtime_ns = store.state_mtime_ns(idx)
             self._populate_team_combo()
 
             self._set_combo_by_data(self.schedule_mode_combo, self._config.schedule_mode)
@@ -1581,7 +1610,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         if self._loading_ui:
             return
         self._state.strip_mindscape_bonus = self.strip_mindscape_cb.isChecked()
-        self._get_store().save(self.ctx.current_instance_idx, self._state)
+        self._save_state()
         self._refresh_active_target_view(preserve_scroll=True)
         if self._snapshot is not None:
             self.recalculate_from_snapshot()
@@ -1591,7 +1620,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self.status_badge.setText('未导入快照')
             self.status_badge.set_tone('muted')
             self.inventory_strip.set_empty_hint(
-                '尚未导入养成快照。请在浏览器官方养成页完成「采集快照数据」与「复制快照 JSON」，再点击右上角「从剪贴板导入」。'
+                '尚未导入养成快照。首次使用请点击右侧「养成页与脚本 → 安装 / 配置采集脚本」完成配置，采集复制后点击「从剪贴板导入」。'
             )
             return
 
@@ -1634,7 +1663,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             ]
         )
 
-    def _refresh_plan_meta(self) -> None:
+    def _refresh_plan_meta(self, agg_rows: list[_AggregatedDungeon] | None = None) -> None:
         wm = WRITE_MODE_LABELS.get(
             str(self.write_mode_combo.currentData() or PlanWriteMode.MANAGED_REPLACE.value),
             '仅更新本插件托管条目',
@@ -1664,9 +1693,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         summary = self._last_summary
         if summary is not None and (summary.charge_plan_entries or summary.notorious_hunt_entries):
-            agg_rows = aggregate_plan_entries(summary)
+            rows = agg_rows if agg_rows is not None else (self._last_agg_rows or aggregate_plan_entries(summary))
             cp_raw = len(summary.charge_plan_entries)
-            cp_stages = sum(1 for r in agg_rows if r.target_plan == 'charge_plan')
+            cp_stages = sum(1 for r in rows if r.target_plan == 'charge_plan')
             nh_raw = len(summary.notorious_hunt_entries)
             fulfilled_skipped = (
                 sum(1 for st in summary.agent_stages if st.already_fulfilled)
@@ -1694,43 +1723,70 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         hunt_cfg = None
         try:
             charge_cfg = getter(app_id='charge_plan', instance_idx=idx, group_id=DEFAULT_GROUP_ID)
-        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        except Exception:  # noqa: BLE001 - 宿主 ApplicationRunContext 在应用未注册时抛出裸 Exception
             charge_cfg = None
         try:
             hunt_cfg = getter(app_id='notorious_hunt', instance_idx=idx, group_id=DEFAULT_GROUP_ID)
-        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        except Exception:  # noqa: BLE001
             hunt_cfg = None
         return charge_cfg, hunt_cfg
 
-    def _is_plan_synced_with_written(self, summary: PlanCalculationSummary) -> bool:
-        """当前核算指纹是否与上次写入一条龙的方案一致（旧版状态缺少指纹时按兼容放行）。"""
+    def _is_plan_synced_with_written(
+        self,
+        summary: PlanCalculationSummary,
+        plan_fp: str | None = None,
+    ) -> bool:
+        """当前核算指纹是否与上次写入一条龙的方案一致（老状态缺指纹时至少校验快照时间戳）。"""
         stored = self._state.last_written_plan_hash
-        return (not stored) or stored == compute_plan_fingerprint(summary)
+        if stored:
+            fp = plan_fp if plan_fp is not None else compute_plan_fingerprint(summary)
+            return stored == fp
+        snap_ts = (self._snapshot.exported_at if self._snapshot is not None else '') or self._state.last_sync_at
+        return not (
+            self._state.last_written_snapshot_at
+            and snap_ts
+            and self._state.last_written_snapshot_at != snap_ts
+        )
 
-    def _compute_progress_report(self) -> PlanProgressReport:
+    def _compute_progress_report(self, plan_fp: str | None = None) -> PlanProgressReport:
         summary = self._last_summary or PlanCalculationSummary()
-        if not self._is_plan_synced_with_written(summary):
+        self._progress_loop_hint = ''
+        if not self._is_plan_synced_with_written(summary, plan_fp=plan_fp):
             return build_plan_progress(summary, managed_charge_ids=[], managed_hunt_ids=[])
         charge_cfg, hunt_cfg = self._get_live_plan_configs()
+        loop_on = bool(
+            (summary.charge_plan_entries and getattr(charge_cfg, 'loop', False))
+            or (summary.notorious_hunt_entries and getattr(hunt_cfg, 'loop', False))
+        )
+        if loop_on:
+            self._progress_loop_hint = (
+                '注：OneDragon 计划当前开启「循环」，整轮全部完成后下一轮执行时会自动清零 run_times。'
+            )
         return build_plan_progress(
             summary,
             charge_config=charge_cfg,
             hunt_config=hunt_cfg,
             managed_charge_ids=self._state.managed_charge_plan_ids,
             managed_hunt_ids=self._state.managed_notorious_hunt_ids,
+            written_charge_ids=self._state.written_charge_plan_ids or None,
+            written_hunt_ids=self._state.written_notorious_hunt_ids or None,
         )
 
     def _row_progress_values(self, row: _AggregatedDungeon) -> tuple[int, int, bool]:
         executed, planned, tracked = self._progress_report.sum_refs(row.entry_refs)
         return executed, planned if planned > 0 else row.total_runs, tracked
 
-    def _update_progress_strip(self) -> None:
+    def _update_progress_strip(
+        self,
+        agg_rows: list[_AggregatedDungeon] | None = None,
+        plan_fp: str | None = None,
+    ) -> None:
         summary = self._last_summary or PlanCalculationSummary()
         report = self._progress_report
-        agg_rows = aggregate_plan_entries(summary)
+        rows = agg_rows if agg_rows is not None else (self._last_agg_rows or aggregate_plan_entries(summary))
         daily = max(1, int(self._config.daily_stamina if self._config else 240))
 
-        if not agg_rows:
+        if not rows:
             self.plan_progress_strip.set_progress(
                 state='empty',
                 ratio=0.0,
@@ -1738,9 +1794,14 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             )
             return
         if not report.is_tracked:
-            if not self._is_plan_synced_with_written(summary):
+            if not self._is_plan_synced_with_written(summary, plan_fp=plan_fp):
                 detail = '当前核算结果已变更且尚未写入，写入计划后按新方案显示执行进度'
-            elif self._state.managed_charge_plan_ids or self._state.managed_notorious_hunt_ids:
+            elif (
+                self._state.managed_charge_plan_ids
+                or self._state.managed_notorious_hunt_ids
+                or self._state.written_charge_plan_ids
+                or self._state.written_notorious_hunt_ids
+            ):
                 detail = '未在一条龙中找到已写入的托管计划，重新写入后可查看执行进度'
             else:
                 detail = '尚未写入计划，写入后可在此查看一条龙执行进度'
@@ -1749,12 +1810,20 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         total = report.total_runs
         executed = min(report.executed_runs, total)
-        total_items = len(agg_rows)
+        tracked_rows = [row for row in rows if self._row_progress_values(row)[2]]
+        total_items = len(tracked_rows) if tracked_rows else len(rows)
         completed_items = 0
-        for row in agg_rows:
+        for row in tracked_rows:
             ex, pl, tracked = self._row_progress_values(row)
             if tracked and pl > 0 and ex >= pl:
                 completed_items += 1
+
+        note_parts: list[str] = []
+        if report.skipped_entries > 0:
+            note_parts.append(f'跳过未收录 {report.skipped_entries} 条')
+        if report.missing_entries > 0:
+            note_parts.append(f'已移除 {report.missing_entries} 条')
+        extra_note = f' · {"，".join(note_parts)}' if note_parts else ''
 
         if total <= 0:
             self.plan_progress_strip.set_progress(
@@ -1762,48 +1831,69 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 ratio=0.0,
                 detail='当前没有需要执行的刷本计划',
             )
-        elif executed <= 0:
-            stamina_txt = f'{report.total_stamina:,} 电量' if report.total_stamina > 0 else '无需电量'
+            return
+
+        if executed <= 0:
+            eff_stamina = report.effective_total_stamina
+            stamina_txt = f'{eff_stamina:,} 电量' if eff_stamina > 0 else '无需电量'
+            detail = f'已写入 {total_items} 项 · 共 {total} 场 / {stamina_txt} · 尚未开始执行{extra_note}'
+            tooltip = f'{detail}\n{self._progress_loop_hint}' if self._progress_loop_hint else detail
             self.plan_progress_strip.set_progress(
                 state='pending',
                 ratio=0.0,
-                detail=f'已写入 {total_items} 项 · 共 {total} 场 / {stamina_txt} · 尚未开始执行',
+                detail=detail,
+                tooltip=tooltip,
             )
         elif executed >= total:
+            detail = f'已执行 {executed}/{total} 场 · {total_items} 项全部完成{extra_note} · 可导入最新快照重新规划'
+            tooltip = f'{detail}\n{self._progress_loop_hint}' if self._progress_loop_hint else detail
             self.plan_progress_strip.set_progress(
                 state='done',
                 ratio=1.0,
-                detail=f'已执行 {executed}/{total} 场 · {total_items} 项全部完成 · 可导入最新快照重新规划',
+                detail=detail,
+                tooltip=tooltip,
             )
         else:
             remaining_stamina = report.remaining_stamina
-            detail = (
-                f'已执行 {executed}/{total} 场 · 已完成 {completed_items}/{total_items} 项'
-                f' · 剩余 {total - executed} 场'
-            )
+            detail = f'已执行 {executed}/{total} 场 · 完成 {completed_items}/{total_items} 项'
             if remaining_stamina > 0:
                 detail += f' · 剩余电量 {remaining_stamina:,}（约 {remaining_stamina / daily:.1f} 天）'
+            else:
+                detail += f' · 剩余 {total - executed} 场'
+            detail += extra_note
+            tooltip = f'{detail}\n{self._progress_loop_hint}' if self._progress_loop_hint else detail
             self.plan_progress_strip.set_progress(
                 state='running',
                 ratio=executed / total,
                 detail=detail,
+                tooltip=tooltip,
             )
 
     def _refresh_live_progress(self, *, force: bool = False) -> None:
         """读取实时计划配置并在进度变化（或强制刷新）时更新总览条与刷本计划表格。"""
-        if self._loading_ui or self._last_summary is None:
+        if self._loading_ui:
             return
-        report = self._compute_progress_report()
-        summary = self._last_summary or PlanCalculationSummary()
-        sig = (report.signature(), compute_plan_fingerprint(summary))
+        if self._has_external_state_or_snapshot_change():
+            self._load_config_and_state()
+            return
+        if self._last_summary is None:
+            return
+        summary = self._last_summary
+        plan_fp = self._last_plan_fingerprint or compute_plan_fingerprint(summary)
+        report = self._compute_progress_report(plan_fp=plan_fp)
+        sig = (report.signature(), plan_fp, self._progress_loop_hint)
         if not force and sig == self._progress_signature:
             return
         self._progress_report = report
         self._progress_signature = sig
-        self._update_progress_strip()
+        self._update_progress_strip(agg_rows=self._last_agg_rows, plan_fp=plan_fp)
         scroll = self.plan_table.verticalScrollBar().value()
-        self._render_plan_table()
-        self.plan_table.verticalScrollBar().setValue(scroll)
+        outer = self._outer_scroll_area()
+        outer_scroll = outer.verticalScrollBar().value() if outer is not None else 0
+        self._render_plan_table(agg_rows=self._last_agg_rows)
+        self.plan_table.verticalScrollBar().setValue(min(scroll, self.plan_table.verticalScrollBar().maximum()))
+        if outer is not None:
+            outer.verticalScrollBar().setValue(min(outer_scroll, outer.verticalScrollBar().maximum()))
 
     def _on_pivot_item_changed(self, key: str) -> None:
         if key == 'plans' and not self._loading_ui and self._last_summary is not None:
@@ -1827,6 +1917,10 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             return
         self.import_snapshot(snap)
 
+    def _on_open_userscript_guide(self) -> None:
+        dlg = UserscriptGuideDialog(parent=self.window())
+        dlg.exec()
+
     def _on_open_import_dialog(self) -> None:
         idx = self.ctx.current_instance_idx
         store = self._get_store()
@@ -1836,6 +1930,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             parent=self.window(),
             last_json=last_json,
             last_summary=last_summary,
+            on_open_guide=self._on_open_userscript_guide,
         )
         if dlg.exec() and dlg.parsed_snapshot is not None:
             self.import_snapshot(dlg.parsed_snapshot)
@@ -1941,6 +2036,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         self._loaded_instance_idx = idx
         self._loaded_snapshot_mtime_ns = store.snapshot_mtime_ns(idx)
+        self._loaded_state_mtime_ns = store.state_mtime_ns(idx)
 
         self._refresh_snapshot_banner()
         self._refresh_active_target_view(preserve_scroll=False)
@@ -2199,7 +2295,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             current[slot_idx] = aid
 
         self._state.priority_avatar_ids = current
-        self._get_store().save(self.ctx.current_instance_idx, self._state)
+        self._save_state()
 
     def _on_priority_drag_order_changed(self, new_data_list: list[Any]) -> None:
         """响应 DraggableList 拖拽排程完成信号：原地更新卡片编号并立即持久化与重算。"""
@@ -2260,7 +2356,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
     def _on_reset_priority_order(self) -> None:
         default_ids = [t.avatar_id for t in self._state.targets]
         self._state.reset_priority_order(default_ids)
-        self._get_store().save(self.ctx.current_instance_idx, self._state)
+        self._save_state()
         self._refresh_active_target_view(preserve_scroll=False)
         self.recalculate_from_snapshot()
         self._notify_success('已重置为默认培养顺位。')
@@ -2343,7 +2439,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 target.enabled = unlocked and target.avatar_id in sel_set
 
         self._state.ensure_priority_order()
-        self._get_store().save(self.ctx.current_instance_idx, self._state)
+        self._save_state()
 
         table_scroll, outer_scroll = self._capture_scroll_state()
         if self._is_priority_workbench_active():
@@ -2388,7 +2484,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         if affected == 0:
             self._notify_warning('当前没有已勾选的代理人。')
             return
-        self._get_store().save(self.ctx.current_instance_idx, self._state)
+        self._save_state()
         self._refresh_active_target_view(preserve_scroll=True)
         self.recalculate_from_snapshot()
         self._notify_success(f'已将预设应用于 {affected} 位已勾选的代理人。')
@@ -2411,7 +2507,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         if dlg.exec():
             self._state.targets[target_idx] = dlg.build_target()
             self._state.ensure_priority_order()
-            self._get_store().save(self.ctx.current_instance_idx, self._state)
+            self._save_state()
             self._refresh_active_target_view(preserve_scroll=True)
             self.recalculate_from_snapshot()
 
@@ -2422,7 +2518,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         self._state.targets[target_idx].enabled = checked
         self._state.ensure_priority_order()
-        self._get_store().save(self.ctx.current_instance_idx, self._state)
+        self._save_state()
 
         # 仅当当前筛选视图为「已勾选」且取消勾选时该行才会被隐藏，其余场景原地刷新绝不重建表格
         if self._is_priority_workbench_active():
@@ -2899,13 +2995,16 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
     def render_summary(self, summary: PlanCalculationSummary) -> None:
         self._last_summary = summary
-        self._progress_report = self._compute_progress_report()
-        self._progress_signature = (self._progress_report.signature(), compute_plan_fingerprint(summary))
+        agg_rows = aggregate_plan_entries(summary)
+        plan_fp = compute_plan_fingerprint(summary)
+        self._last_agg_rows = agg_rows
+        self._last_plan_fingerprint = plan_fp
+        self._progress_report = self._compute_progress_report(plan_fp=plan_fp)
+        self._progress_signature = (self._progress_report.signature(), plan_fp, self._progress_loop_hint)
         cp_entries = summary.charge_plan_entries
         nh_entries = summary.notorious_hunt_entries
         cp_cnt = len(cp_entries)
         nh_cnt = len(nh_entries)
-        agg_rows = aggregate_plan_entries(summary)
         cp_stages = sum(1 for r in agg_rows if r.target_plan == 'charge_plan')
         daily = self._config.daily_stamina if self._config else 240
 
@@ -2939,9 +3038,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.plan_write_mirror_btn.setEnabled(can_write)
 
         self._refresh_notice_banner()
-        self._update_progress_strip()
-        self._render_plan_table()
-        self._refresh_plan_meta()
+        self._update_progress_strip(agg_rows=agg_rows, plan_fp=plan_fp)
+        self._render_plan_table(agg_rows=agg_rows)
+        self._refresh_plan_meta(agg_rows=agg_rows)
         self._render_material_table()
 
     def _build_stage_header_widget(
@@ -2954,19 +3053,19 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         daily = max(1, self._config.daily_stamina if self._config else 240)
 
         stage_refs = [ref for row in stage_rows for ref in row.entry_refs]
-        stage_executed, stage_planned, stage_tracked = self._progress_report.sum_refs(stage_refs)
+        stage_executed, stage_planned, stage_tracked = self._progress_report.sum_refs(
+            stage_refs,
+            dedup_deep_pursuit=True,
+        )
         progress_text = ''
         progress_tone = 'muted'
         if stage_tracked and stage_planned > 0:
             if stage_executed >= stage_planned:
-                progress_text = '本段已完成'
+                progress_text = '已完成'
                 progress_tone = 'green'
             elif stage_executed > 0:
-                progress_text = f'本段已执行 {stage_executed}/{stage_planned} 场'
+                progress_text = f'{stage_executed}/{stage_planned} 场'
                 progress_tone = 'blue'
-            else:
-                progress_text = f'本段 0/{stage_planned} 场'
-                progress_tone = 'muted'
 
         if stage_key == DEFERRED_STAGE_KEY or stage_info is None:
             stamina = sum(r.total_stamina for r in stage_rows)
@@ -3051,10 +3150,14 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             progress_tone=progress_tone,
         )
 
-    def _render_plan_table(self) -> None:
+    def _render_plan_table(self, agg_rows: list[_AggregatedDungeon] | None = None) -> None:
         summary = self._last_summary or PlanCalculationSummary()
-        all_agg = aggregate_plan_entries(summary)
+        all_agg = agg_rows if agg_rows is not None else (self._last_agg_rows or aggregate_plan_entries(summary))
         pal = get_palette()
+        show_progress_col = self._progress_report.is_tracked
+        self.plan_table.setColumnHidden(4, not show_progress_col)
+        if show_progress_col:
+            self.plan_table.setColumnWidth(4, 104)
 
         counts = {
             'all': len(all_agg),
@@ -3190,12 +3293,20 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                     )
                 self.plan_table.setItem(r, 3, stamina_item)
 
-                # Col 4: 执行进度（按聚合行汇总已执行 / 计划场次）
+                # Col 4: 执行进度（按聚合行汇总已执行 / 计划场次；未写入时整列隐藏）
                 executed_runs, planned_runs, tracked = self._row_progress_values(row)
+                is_skipped = (not tracked) and self._progress_report.refs_all_skipped(row.entry_refs)
+                is_missing = (not tracked) and show_progress_col and (not is_skipped)
                 self.plan_table.setCellWidget(
                     r,
                     4,
-                    PlanProgressCell(executed_runs, planned_runs, tracked=tracked),
+                    PlanProgressCell(
+                        executed_runs,
+                        planned_runs,
+                        tracked=tracked,
+                        skipped=is_skipped,
+                        missing=is_missing,
+                    ),
                 )
 
                 # Col 5: 结构化缺口材料与数量徽章组
@@ -3365,12 +3476,14 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         self._state.managed_charge_plan_ids = res.new_managed_charge_plan_ids
         self._state.managed_notorious_hunt_ids = res.new_managed_notorious_hunt_ids
+        self._state.written_charge_plan_ids = res.charge_entry_plan_ids
+        self._state.written_notorious_hunt_ids = res.hunt_entry_plan_ids
         if snap_ts:
             self._state.last_written_snapshot_at = snap_ts
         self._state.last_written_plan_hash = (
             compute_plan_fingerprint(self._last_summary) if self._last_summary is not None else ''
         )
-        self._get_store().save(idx, self._state)
+        self._save_state(idx)
         self._refresh_live_progress(force=True)
 
         daily_reset_enabled = self._is_onedragon_daily_reset_enabled(charge_cfg)

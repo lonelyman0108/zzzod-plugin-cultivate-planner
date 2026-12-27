@@ -529,7 +529,7 @@ def test_format_sync_timestamp_and_userscript_local_iso(tmp_path: Path, monkeypa
 
     # 校验 Tab 2 预计电量列宽与 Tab 3 千万级数值列宽（防 6 位电量与千万级丁尼截断）
     assert iface.plan_table.columnWidth(3) >= 110, f'预计电量列宽偏窄：{iface.plan_table.columnWidth(3)}'
-    assert iface.plan_table.columnWidth(4) >= 120, f'执行进度列宽偏窄：{iface.plan_table.columnWidth(4)}'
+    assert iface.plan_table.isColumnHidden(4), '未写入计划时应隐藏执行进度列以保留缺口列宽度'
     assert iface.material_table.columnWidth(2) >= 120, f'背包持有列宽偏窄：{iface.material_table.columnWidth(2)}'
     assert iface.material_table.columnWidth(3) >= 120, f'总需求列宽偏窄：{iface.material_table.columnWidth(3)}'
     assert iface.material_table.columnWidth(5) >= 140, f'净缺口列宽偏窄：{iface.material_table.columnWidth(5)}'
@@ -1073,23 +1073,21 @@ def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, mo
     app.processEvents()
     assert iface._last_summary is not None
 
-    # 1) 写入前：总览条提示尚未写入，行内进度单元均为未写入
+    # 1) 写入前：总览条提示尚未写入且隐藏空进度条，表格隐藏「执行进度」列以保持缺口列宽裕
     assert iface.plan_progress_strip._state == 'empty'
     assert '尚未写入计划' in iface.plan_progress_strip.detail_label.text()
-    assert iface.plan_progress_strip.percent_label.text() == '--'
-    row_cells = [
-        iface.plan_table.cellWidget(r, 4)
-        for r in range(iface.plan_table.rowCount())
-        if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
-    ]
-    assert row_cells and all(c._status == 'untracked' for c in row_cells)
+    assert iface.plan_progress_strip.percent_label.isHidden()
+    assert iface.plan_progress_strip.progress_bar.isHidden()
+    assert iface.plan_table.isColumnHidden(4)
 
-    # 2) 写入计划后：总览条进入待执行状态，0%
+    # 2) 写入计划后：展开「执行进度」列，总览条进入待执行状态 0%
     iface._on_write_plans_clicked()
     app.processEvents()
     strip = iface.plan_progress_strip
-    assert not hasattr(iface, '_progress_timer')  # 已移除 2 秒定时轮询，改为打开/手动刷新
+    assert not hasattr(iface, '_progress_timer')  # 已移除定时轮询，改为打开/切页/手动刷新
     assert iface._progress_report.is_tracked
+    assert not iface.plan_table.isColumnHidden(4)
+    assert iface.plan_table.columnWidth(4) >= 100, f'执行进度列宽偏窄：{iface.plan_table.columnWidth(4)}'
     assert strip._state == 'pending'
     assert strip.percent_label.text() == '0%'
     assert '尚未开始执行' in strip.detail_label.text()
@@ -1124,9 +1122,9 @@ def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, mo
     if hunt_cfg.plan_list:
         hunt_cfg.plan_list[0].run_times = 1
 
+    # 仅切回「刷本计划」分页即自动触发一次进度读取（无需额外点击刷新按钮）
     iface.pivot.setCurrentItem('plans')
     iface.stack.setCurrentIndex(1)
-    iface.plan_progress_strip.refresh_btn.click()
     app.processEvents()
 
     report = iface._progress_report
@@ -1146,12 +1144,11 @@ def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, mo
     assert 'done' in statuses
     if partial_row is not None:
         assert 'running' in statuses
-    # 行内进度条数值与已执行/计划一致
     done_cell = next(c for c in progress_cells if c._status == 'done')
-    assert done_cell._bar.value() == 1000
+    assert done_cell._bar is not None and done_cell._bar.value() == 1000
     assert done_cell._executed == done_cell._planned
 
-    # 4) 顺位模式分组头展示本段执行进度徽章
+    # 4) 顺位模式分组头展示精简进度徽章（不再重复「本段」前缀，0 场不挂徽章）
     headers = [
         iface.plan_table.cellWidget(r, 0)
         for r in range(iface.plan_table.rowCount())
@@ -1160,12 +1157,20 @@ def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, mo
     assert headers
     header_badges = [h.progress_badge for h in headers if h.progress_badge is not None]
     assert header_badges
-    assert all(b.text().startswith('本段') for b in header_badges)
-    assert any(b.text() == '本段已完成' for b in header_badges) or any(
-        '已执行' in b.text() for b in header_badges
-    )
+    assert all(not b.text().startswith('本段') for b in header_badges)
+    assert any(b.text() == '已完成' or b.text().endswith(' 场') for b in header_badges)
 
-    # 5) 模拟全部完成：总览条切换为 100% 绿色完成态
+    # 5) 切换深色主题后再切回浅色，确保新进度组件刷新无异常
+    from qfluentwidgets import Theme, setTheme
+
+    setTheme(Theme.DARK)
+    iface._on_theme_changed()
+    app.processEvents()
+    setTheme(Theme.LIGHT)
+    iface._on_theme_changed()
+    app.processEvents()
+
+    # 6) 模拟全部完成：总览条切换为 100% 绿色完成态
     for item in [*charge_cfg.plan_list, *hunt_cfg.plan_list]:
         item.run_times = item.plan_times
     iface.plan_progress_strip.refresh_btn.click()
@@ -1175,20 +1180,66 @@ def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, mo
     assert strip.progress_bar.value() == 1000
     assert '全部完成' in strip.detail_label.text()
 
-    # 6) 改动核算方案但尚未重新写入：不再误用旧计划进度，提示先写入新方案
+    # 7) 改动核算方案但尚未重新写入：隐藏进度列并提示先写入新方案
     from cultivate_planner.core.models import CardSplitStrategy
 
     iface._set_combo_by_data(iface.card_split_quick_combo, CardSplitStrategy.FIXED_1.value)
     app.processEvents()
     assert not iface._progress_report.is_tracked
     assert strip._state == 'empty'
-    assert strip.percent_label.text() == '--'
+    assert strip.percent_label.isHidden()
     assert '已变更' in strip.detail_label.text()
-    assert all(
-        iface.plan_table.cellWidget(r, 4)._status == 'untracked'
-        for r in range(iface.plan_table.rowCount())
-        if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
+    assert iface.plan_table.isColumnHidden(4)
+
+    iface.close()
+    app.processEvents()
+
+
+def test_background_state_update_reloads_progress_on_refresh(tmp_path: Path, monkeypatch) -> None:
+    """回归：后台 app.py 重写计划更新 state_XX.json 后，点击刷新自动重载新托管 ID 而不断链或反写覆盖。"""
+    from cultivate_planner.bridge.plan_progress import compute_plan_fingerprint
+    from cultivate_planner.bridge.plan_sync import PlanSyncOptions, apply_plan_summary
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot()
+    iface.import_snapshot(snap)
+    iface._on_write_plans_clicked()
+    app.processEvents()
+    old_ids = list(iface._state.written_charge_plan_ids)
+    assert old_ids
+
+    # 模拟后台 CultivatePlannerApp 重新生成一批新 plan_id 并落盘到 state_01.json（快照未变）
+    store = iface._get_store()
+    disk_state = store.load(1)
+    assert iface._last_summary is not None
+    res = apply_plan_summary(
+        summary=iface._last_summary,
+        charge_config=configs['charge_plan'],
+        notorious_config=configs['notorious_hunt'],
+        sync_opts=PlanSyncOptions(),
+        existing_managed_charge_ids=disk_state.managed_charge_plan_ids,
+        existing_managed_notorious_ids=disk_state.managed_notorious_hunt_ids,
+        ctx=iface.ctx,
     )
+    disk_state.managed_charge_plan_ids = res.new_managed_charge_plan_ids
+    disk_state.managed_notorious_hunt_ids = res.new_managed_notorious_hunt_ids
+    disk_state.written_charge_plan_ids = res.charge_entry_plan_ids
+    disk_state.written_notorious_hunt_ids = res.hunt_entry_plan_ids
+    disk_state.last_written_plan_hash = compute_plan_fingerprint(iface._last_summary)
+    store.save(1, disk_state)
+    # 推进新批次首项 1 场并把 mtime 拨后以确保不同文件系统精度下必然变化
+    configs['charge_plan'].plan_list[0].run_times = 1
+    state_file = store._state_file(1)
+    st = state_file.stat()
+    os.utime(state_file, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+
+    # 界面点击刷新进度应自动重载新 state 并正确读取新批次进度
+    iface.plan_progress_strip.refresh_btn.click()
+    app.processEvents()
+    assert iface._state.written_charge_plan_ids == res.charge_entry_plan_ids
+    assert iface._state.written_charge_plan_ids != old_ids
+    assert iface._progress_report.is_tracked
+    assert iface._progress_report.executed_runs >= 1
 
     iface.close()
     app.processEvents()
@@ -1246,23 +1297,70 @@ def test_aggregate_plan_entries_refs_and_progress_sum_not_duplicated() -> None:
     assert report.total_runs == 23
     assert round(report.ratio * 100) == 57
 
-
-
 def test_header_has_official_guide_links(tmp_path: Path, monkeypatch) -> None:
-    """校验头部操作区提供国服 / 国际服官方养成指南页跳转链接。"""
+    """校验头部以紧凑下拉按钮提供国服 / 国际服官方养成页与脚本配置入口且不撑爆宿主 1140×760 默认宽度。"""
     app, iface, _ = _build_headless_interface(tmp_path, monkeypatch)
     try:
-        assert iface.official_guide_label.text() == '官方养成页'
-        assert iface.official_cn_link.text() == '国服'
-        assert iface.official_cn_link.getUrl().toString() == (
+        assert iface.official_guide_btn.text() == '养成页与脚本'
+        assert '国服' in iface.official_cn_action.text()
+        assert iface.official_cn_action.data() == (
             'https://act.mihoyo.com/zzz/gt/character-builder-h/index.html'
         )
-        assert iface.official_global_link.text() == '国际服'
-        assert iface.official_global_link.getUrl().toString() == (
+        assert '国际服' in iface.official_global_action.text()
+        assert iface.official_global_action.data() == (
             'https://act.hoyolab.com/zzz/gt/character-builder-h/index.html'
         )
-        assert '国服官方养成指南页' in iface.official_cn_link.toolTip()
-        assert '国际服官方养成指南页' in iface.official_global_link.toolTip()
+        assert '采集脚本' in iface.install_userscript_action.text()
+        assert iface.official_guide_btn.menu() is not None
+        assert iface.inventory_strip.minimumSizeHint().width() <= 960
     finally:
+        iface.close()
+        app.processEvents()
+
+
+def test_userscript_guide_dialog_and_import_dialog_entry(tmp_path: Path, monkeypatch) -> None:
+    """校验三步采集脚本配置引导弹窗的按钮、复制安装链与导入弹窗入口。"""
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QApplication
+
+    from cultivate_planner.ui.snapshot_import_dialog import SnapshotImportDialog
+    from cultivate_planner.ui.userscript_guide_dialog import UserscriptGuideDialog
+
+    app, iface, _ = _build_headless_interface(tmp_path, monkeypatch)
+    opened_urls: list[str] = []
+    monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: (opened_urls.append(url.toString()), True)[1])
+
+    guide_dlg = UserscriptGuideDialog(parent=iface)
+    import_dlg = SnapshotImportDialog(parent=iface, on_open_guide=lambda: opened_urls.append('guide_called'))
+    try:
+        # 1) 三个步骤按钮均能正确指向对应官方/镜像地址
+        guide_dlg.scriptcat_btn.click()
+        guide_dlg.tampermonkey_btn.click()
+        guide_dlg.install_jsdelivr_btn.click()
+        guide_dlg.install_github_btn.click()
+        guide_dlg.open_cn_btn.click()
+        guide_dlg.open_global_btn.click()
+        assert opened_urls == [
+            const.SCRIPTCAT_HOME_URL,
+            const.TAMPERMONKEY_HOME_URL,
+            const.USERSCRIPT_JSDELIVR_URL,
+            const.USERSCRIPT_GITHUB_RAW_URL,
+            const.OFFICIAL_GUIDE_CN_URL,
+            const.OFFICIAL_GUIDE_GLOBAL_URL,
+        ]
+
+        # 2) 复制安装链接写入剪贴板并即时更新状态反馈
+        guide_dlg.copy_link_btn.click()
+        cb = QApplication.clipboard()
+        assert cb is not None and cb.text() == const.USERSCRIPT_JSDELIVR_URL
+        assert '已复制脚本安装链接' in guide_dlg.status_label.text()
+
+        # 3) 导入快照弹窗内提供「安装采集脚本」快捷按钮
+        assert import_dlg.guide_btn.text() == '安装采集脚本'
+        import_dlg.guide_btn.click()
+        assert opened_urls[-1] == 'guide_called'
+    finally:
+        guide_dlg.close()
+        import_dlg.close()
         iface.close()
         app.processEvents()

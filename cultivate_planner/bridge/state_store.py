@@ -136,6 +136,8 @@ class InstancePlannerState:
     priority_avatar_ids: list[int] = field(default_factory=list)
     managed_charge_plan_ids: list[str] = field(default_factory=list)
     managed_notorious_hunt_ids: list[str] = field(default_factory=list)
+    written_charge_plan_ids: list[str] = field(default_factory=list)
+    written_notorious_hunt_ids: list[str] = field(default_factory=list)
     last_sync_at: str = ''
     last_written_snapshot_at: str = ''
     last_written_plan_hash: str = ''
@@ -257,6 +259,13 @@ class PlannerStateStore:
         except OSError:
             return None
 
+    def state_mtime_ns(self, instance_idx: int) -> int | None:
+        path = self._state_file(instance_idx)
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return None
+
     def load_snapshot_raw_text(self, instance_idx: int) -> str:
         path = self._snapshot_file(instance_idx)
         if not path.exists():
@@ -323,6 +332,8 @@ class PlannerStateStore:
             priority_avatar_ids=raw_priority_ids,
             managed_charge_plan_ids=[str(x) for x in raw.get('managed_charge_plan_ids') or []],
             managed_notorious_hunt_ids=[str(x) for x in raw.get('managed_notorious_hunt_ids') or []],
+            written_charge_plan_ids=[str(x) for x in raw.get('written_charge_plan_ids') or []],
+            written_notorious_hunt_ids=[str(x) for x in raw.get('written_notorious_hunt_ids') or []],
             last_sync_at=str(raw.get('last_sync_at') or ''),
             last_written_snapshot_at=str(raw.get('last_written_snapshot_at') or ''),
             last_written_plan_hash=str(raw.get('last_written_plan_hash') or ''),
@@ -342,6 +353,8 @@ class PlannerStateStore:
             'priority_avatar_ids': [int(aid) for aid in state.priority_avatar_ids],
             'managed_charge_plan_ids': list(state.managed_charge_plan_ids),
             'managed_notorious_hunt_ids': list(state.managed_notorious_hunt_ids),
+            'written_charge_plan_ids': list(state.written_charge_plan_ids),
+            'written_notorious_hunt_ids': list(state.written_notorious_hunt_ids),
             'last_sync_at': state.last_sync_at,
             'last_written_snapshot_at': state.last_written_snapshot_at,
             'last_written_plan_hash': state.last_written_plan_hash,

@@ -103,6 +103,8 @@ class CultivatePlannerApp(ZApplication):
             )
             state.managed_charge_plan_ids = res.new_managed_charge_plan_ids
             state.managed_notorious_hunt_ids = res.new_managed_notorious_hunt_ids
+            state.written_charge_plan_ids = res.charge_entry_plan_ids
+            state.written_notorious_hunt_ids = res.hunt_entry_plan_ids
             state.last_written_snapshot_at = snapshot.exported_at
             state.last_written_plan_hash = compute_plan_fingerprint(summary)
             store.save(self._instance_idx, state)

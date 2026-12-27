@@ -228,3 +228,149 @@ def test_plan_fingerprint_changes_with_plan_and_stage() -> None:
     assert compute_plan_fingerprint(base) == compute_plan_fingerprint(same)
     assert compute_plan_fingerprint(base) != compute_plan_fingerprint(changed_times)
     assert compute_plan_fingerprint(base) != compute_plan_fingerprint(changed_stage)
+
+
+def test_written_ids_exact_match_survives_reorder_edit_card_and_append() -> None:
+    """1:1 写入 plan_id 映射不受改次数、改卡数、重排、顺位同副本及 APPEND 历史批次污染影响。"""
+    entries = [
+        _entry(plan_times=5, card_num='4', stamina_per_run=80, stage_key='agent:1'),
+        _entry(plan_times=5, card_num='4', stamina_per_run=80, stage_key='agent:2'),
+        _entry(plan_times=2, card_num='2', stamina_per_run=40, stage_key='agent:2'),
+    ]
+    summary = PlanCalculationSummary(
+        charge_plan_entries=entries,
+        total_stamina=5 * 80 + 5 * 80 + 2 * 40,
+    )
+    # 模拟：
+    # - 队列头存在 APPEND 模式留下的旧批次已完成项 old-done；
+    # - 顺位 #2 的条目 new-2 被 move_top 调至前面（0/5）；
+    # - 顺位 #1 的条目 new-1 被手动改为 4 场且已跑完 4/4，且卡数由 4 改为 2（每场 40 电量）；
+    # - 顺位 #2 的拆卡尾条 new-3 已跑 1/2。
+    charge_live = [
+        _live(plan_id='old-done', run_times=5, plan_times=5, card_num='4'),
+        _live(plan_id='new-2', run_times=0, plan_times=5, card_num='4'),
+        _live(plan_id='new-1', run_times=4, plan_times=4, card_num='2'),
+        _live(plan_id='new-3', run_times=1, plan_times=2, card_num='2'),
+    ]
+
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=charge_live),
+        managed_charge_ids=['old-done', 'new-1', 'new-2', 'new-3'],
+        written_charge_ids=['new-1', 'new-2', 'new-3'],
+    )
+    assert [p.plan_id for p in report.charge] == ['new-1', 'new-2', 'new-3']
+    assert [p.executed_runs for p in report.charge] == [4, 0, 1]
+    assert report.charge[0].live_stamina_per_run == 40
+    # 已耗电量：new-1 实际 4*40=160 + new-2 0 + new-3 1*40=40 -> 200
+    assert report.executed_stamina == 200
+    assert report.remaining_stamina == summary.total_stamina - 200
+
+
+def test_legacy_signature_fallback_is_multi_pass_no_greedy_steal() -> None:
+    """缺少 1:1 映射的老状态回退多趟匹配：前序改次数+重排不会抢走后序拆卡的精确匹配。"""
+    entries = [
+        _entry(plan_times=22, card_num='4', stamina_per_run=80),
+        _entry(plan_times=1, card_num='2', stamina_per_run=40),
+    ]
+    summary = PlanCalculationSummary(charge_plan_entries=entries, total_stamina=22 * 80 + 40)
+    # 2 卡条目被置顶排在前面，4 卡条目 plan_times 被手动从 22 改为 15 且跑了 5 场
+    charge_live = [
+        _live(plan_id='c2', run_times=1, plan_times=1, card_num='2'),
+        _live(plan_id='c1', run_times=5, plan_times=15, card_num='4'),
+    ]
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=charge_live),
+        managed_charge_ids=['c1', 'c2'],
+    )
+    assert [p.plan_id for p in report.charge] == ['c1', 'c2']
+    assert [p.executed_runs for p in report.charge] == [5, 1]
+    assert report.executed_stamina == 5 * 80 + 1 * 40
+
+
+def test_deep_pursuit_dual_queue_runs_not_double_counted() -> None:
+    """开启深度追猎时，同一首领的恶名狩猎（总需 7 场）与深度追猎（4 场）不重复计入总场次分母。"""
+    deep_entry = _entry(
+        target_plan='charge_plan',
+        category_name='恶名狩猎',
+        mission_type_name='秽息司祭',
+        mission_name=None,
+        plan_times=4,
+        card_num='默认数量',
+        stamina_per_run=60,
+        stage_key='agent:1',
+    )
+    hunt_entry = _entry(
+        target_plan='notorious_hunt',
+        category_name='恶名狩猎',
+        mission_type_name='秽息司祭',
+        mission_name=None,
+        plan_times=7,
+        card_num='默认数量',
+        stamina_per_run=0,
+        stage_key='agent:1',
+    )
+    summary = PlanCalculationSummary(
+        charge_plan_entries=[deep_entry],
+        notorious_hunt_entries=[hunt_entry],
+        total_stamina=240,
+    )
+    charge_live = [
+        _live(
+            plan_id='dp1',
+            run_times=4,
+            plan_times=4,
+            category_name='恶名狩猎',
+            mission_type_name='秽息司祭',
+            mission_name=None,
+            card_num='默认数量',
+        )
+    ]
+    hunt_live = [
+        _live(
+            plan_id='nh1',
+            run_times=3,
+            plan_times=7,
+            category_name='恶名狩猎',
+            mission_type_name='秽息司祭',
+            mission_name=None,
+            card_num='默认数量',
+        )
+    ]
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=charge_live),
+        hunt_config=SimpleNamespace(plan_list=hunt_live),
+        written_charge_ids=['dp1'],
+        written_hunt_ids=['nh1'],
+    )
+    # 3 免费 + 4 追猎 = 7/7 (100%)，而非 7/11 (64%)
+    assert report.total_runs == 7
+    assert report.executed_runs == 7
+    assert report.ratio == 1.0
+    assert report.sum_refs([('charge_plan', 0), ('notorious_hunt', 0)], dedup_deep_pursuit=True) == (7, 7, True)
+
+
+def test_skipped_and_removed_entries_do_not_block_completion() -> None:
+    """被 validate_item 跳过或手动从一条龙移除的条目不阻塞剩余已写入计划达到 100%。"""
+    entries = [
+        _entry(plan_times=2, card_num='4', stamina_per_run=80),
+        _entry(plan_times=3, card_num='4', stamina_per_run=80, mission_name='未收录关卡'),
+        _entry(plan_times=1, card_num='2', stamina_per_run=40),
+    ]
+    summary = PlanCalculationSummary(charge_plan_entries=entries, total_stamina=160 + 240 + 40)
+    # 第 0 条跑完 2/2；第 1 条写入时跳过（written_id=''）；第 2 条写入过但被用户手动删除
+    charge_live = [_live(plan_id='c0', run_times=2, plan_times=2, card_num='4')]
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=charge_live),
+        written_charge_ids=['c0', '', 'c2-removed'],
+    )
+    assert report.is_tracked
+    assert report.skipped_entries == 1
+    assert report.missing_entries == 1
+    assert report.total_runs == 2
+    assert report.executed_runs == 2
+    assert report.ratio == 1.0
+    assert report.remaining_stamina == 0

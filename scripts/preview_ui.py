@@ -210,6 +210,8 @@ def main() -> int:
         action='store_true',
         help='写入演示计划并模拟一条龙部分执行，用于预览刷本计划页执行进度',
     )
+    parser.add_argument('--width', type=int, default=1200, help='预览窗口宽度（如 1008 模拟宿主 1140 默认内容区）')
+    parser.add_argument('--height', type=int, default=840, help='预览窗口高度（如 680 模拟宿主 760 默认内容区）')
     parser.add_argument('--screenshot', type=str, default='', help='无头渲染各分页截图至指定目录后退出')
     args = parser.parse_args()
 
@@ -233,7 +235,7 @@ def main() -> int:
         if is_dark
         else 'QMainWindow { background-color: #f3f3f3; }'
     )
-    win.resize(1200, 840)
+    win.resize(max(800, args.width), max(560, args.height))
 
     iface = CultivatePlannerInterface(ctx, parent=win)
     win.setCentralWidget(iface)
@@ -270,14 +272,15 @@ def main() -> int:
         charge_cfg = ctx.run_context.get_config(app_id='charge_plan')
         hunt_cfg = ctx.run_context.get_config(app_id='notorious_hunt')
         agg_rows = aggregate_plan_entries(iface._last_summary) if iface._last_summary is not None else []
-        for row_idx, row in enumerate(agg_rows):
+        charge_rows = [r for r in agg_rows if r.target_plan == 'charge_plan']
+        for charge_idx, row in enumerate(charge_rows):
             for target_plan, entry_idx in row.entry_refs:
                 if target_plan != 'charge_plan' or entry_idx >= len(charge_cfg.plan_list):
                     continue
                 item = charge_cfg.plan_list[entry_idx]
-                if row_idx == 0:
+                if charge_idx == 0:
                     item.run_times = item.plan_times
-                elif row_idx <= 2 and item.plan_times > 1:
+                elif charge_idx <= 2 and item.plan_times > 1:
                     item.run_times = max(1, item.plan_times // 2)
         if hunt_cfg.plan_list and hunt_cfg.plan_list[0].plan_times > 1:
             hunt_cfg.plan_list[0].run_times = 1
