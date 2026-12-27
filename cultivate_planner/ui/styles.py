@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -166,6 +167,27 @@ def apply_divider_style(line: QFrame) -> None:
     line.setStyleSheet(f'QFrame#{obj} {{ background-color: {pal.divider}; border: none; }}')
 
 
+class ElidedLabel(QLabel):
+    """单行自动右侧省略标签：`text()` 保持完整内容，窄布局下自动收缩省略且不撑爆父容器。"""
+
+    def __init__(self, text: str = '', parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        rect = self.contentsRect()
+        fm = QFontMetrics(self.font())
+        elided = fm.elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, rect.width()))
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(rect, int(self.alignment() or (Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)), elided)
+
+
 class BadgeLabel(QLabel):
     """主题感知圆角语义徽章（用于状态、稀有度、计划目标、缺口标签等）。"""
 
@@ -316,20 +338,37 @@ class KpiCard(QFrame):
 
 
 class InventoryStrip(QFrame):
-    """独立关键库存信息条：以柔和圆角容器承载快照摘要与背包核心库存胶囊。"""
+    """独立关键库存信息条：以柔和圆角容器承载快照摘要、背包核心库存胶囊与可选右侧动作控件。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName('plannerInventoryStrip')
-        self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(12, 7, 12, 7)
+        self._outer = QHBoxLayout(self)
+        self._outer.setContentsMargins(12, 6, 10, 6)
+        self._outer.setSpacing(10)
+
+        self._content_host = QWidget(self)
+        self._content_host.setStyleSheet('background: transparent; border: none;')
+        self._layout = QHBoxLayout(self._content_host)
+        self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(10)
+        self._outer.addWidget(self._content_host, stretch=1)
+
+        self._trailing_widget: QWidget | None = None
         self._items: list[tuple[str, str, str, str]] = []  # (label, value, tone, tooltip)
         self._empty_text: str = ''
         self._label_widgets: list[QLabel] = []
         self._value_widgets: list[tuple[QLabel, str]] = []
         self._dividers: list[QFrame] = []
         self.refresh_theme()
+
+    def set_trailing_widget(self, widget: QWidget) -> None:
+        """在信息条最右侧挂载常驻动作控件（如官方养成页下拉入口），切换空态/数据态时保留。"""
+        if self._trailing_widget is not None:
+            self._outer.removeWidget(self._trailing_widget)
+        self._trailing_widget = widget
+        widget.setParent(self)
+        self._outer.addWidget(widget)
 
     def _clear_layout(self) -> None:
         self._label_widgets.clear()
@@ -345,7 +384,7 @@ class InventoryStrip(QFrame):
         self._items = []
         self._empty_text = text
         self._clear_layout()
-        lbl = QLabel(text, self)
+        lbl = QLabel(text, self._content_host)
         lbl.setObjectName('plannerInvHint')
         lbl.setWordWrap(True)
         self._label_widgets.append(lbl)
@@ -359,10 +398,10 @@ class InventoryStrip(QFrame):
         self._clear_layout()
         for idx, (label, value, tone, tooltip) in enumerate(self._items):
             if idx > 0:
-                div = make_vdivider(self, height=16)
+                div = make_vdivider(self._content_host, height=16)
                 self._dividers.append(div)
                 self._layout.addWidget(div)
-            cell = QWidget(self)
+            cell = QWidget(self._content_host)
             cell.setStyleSheet('background: transparent; border: none;')
             hl = QHBoxLayout(cell)
             hl.setContentsMargins(2, 0, 2, 0)
@@ -613,36 +652,82 @@ class ShortfallCellWidget(QWidget):
             self.refresh_theme()
             return
 
+        max_row_width = 264
+        pal = get_palette()
+
+        def _make_note(unit_text: str) -> QLabel:
+            lbl = QLabel(unit_text, self)
+            lbl.setStyleSheet(
+                f'color: {pal.text_muted}; font-size: 11.5px; background: transparent; border: none;'
+            )
+            self._note_labels.append(lbl)
+            return lbl
+
         if len(items) == 1:
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(8)
             pill = ShortfallPill(items[0], category_name=category_name, parent=self)
             self._pills.append(pill)
-            row.addWidget(pill)
             if items[0].unit:
-                note = QLabel(items[0].unit, self)
-                self._note_labels.append(note)
-                row.addWidget(note)
-            row.addStretch(1)
-            outer.addLayout(row)
-            self._row_count = 1
+                note = _make_note(items[0].unit)
+                if pill.sizeHint().width() + 8 + note.sizeHint().width() <= max_row_width:
+                    row = QHBoxLayout()
+                    row.setContentsMargins(0, 0, 0, 0)
+                    row.setSpacing(8)
+                    row.addWidget(pill)
+                    row.addWidget(note)
+                    row.addStretch(1)
+                    outer.addLayout(row)
+                    self._row_count = 1
+                else:
+                    row1 = QHBoxLayout()
+                    row1.setContentsMargins(0, 0, 0, 0)
+                    row1.setSpacing(6)
+                    row1.addWidget(pill)
+                    row1.addStretch(1)
+                    outer.addLayout(row1)
+                    note.setWordWrap(True)
+                    outer.addWidget(note)
+                    self._row_count = 2
+            else:
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(8)
+                row.addWidget(pill)
+                row.addStretch(1)
+                outer.addLayout(row)
+                self._row_count = 1
         else:
-            # 每行最多放置 2 个徽章，确保在窄窗口与标准窗口下均零截断
-            per_row = 2
-            chunks = [items[i : i + per_row] for i in range(0, len(items), per_row)]
-            self._row_count = len(chunks)
-            for chunk in chunks:
+            # 按实测控件宽度贪心折行（每行最多 2 枚，总宽受控于默认窗口列宽，兼顾 6/7 字芯片与 Windows 滚动条）
+            entries: list[tuple[ShortfallPill, QLabel | None, int]] = []
+            for it in items:
+                pill = ShortfallPill(it, category_name=category_name, parent=self)
+                self._pills.append(pill)
+                note = _make_note(it.unit) if it.unit else None
+                entry_w = pill.sizeHint().width() + (6 + note.sizeHint().width() if note is not None else 0)
+                entries.append((pill, note, entry_w))
+
+            packed_rows: list[list[tuple[ShortfallPill, QLabel | None, int]]] = []
+            cur_row: list[tuple[ShortfallPill, QLabel | None, int]] = []
+            cur_w = 0
+            for entry in entries:
+                entry_w = entry[2]
+                if cur_row and (len(cur_row) >= 2 or cur_w + 6 + entry_w > max_row_width):
+                    packed_rows.append(cur_row)
+                    cur_row = [entry]
+                    cur_w = entry_w
+                else:
+                    cur_w = entry_w if not cur_row else cur_w + 6 + entry_w
+                    cur_row.append(entry)
+            if cur_row:
+                packed_rows.append(cur_row)
+
+            self._row_count = len(packed_rows)
+            for chunk in packed_rows:
                 row = QHBoxLayout()
                 row.setContentsMargins(0, 0, 0, 0)
                 row.setSpacing(6)
-                for it in chunk:
-                    pill = ShortfallPill(it, category_name=category_name, parent=self)
-                    self._pills.append(pill)
+                for pill, note, _w in chunk:
                     row.addWidget(pill)
-                    if it.unit:
-                        note = QLabel(it.unit, self)
-                        self._note_labels.append(note)
+                    if note is not None:
                         row.addWidget(note)
                 row.addStretch(1)
                 outer.addLayout(row)
@@ -1309,6 +1394,276 @@ class PriorityAgentCard(QFrame):
         )
 
 
+class PlanProgressStrip(QFrame):
+    """Tab 2 刷本计划顶部执行进度总览条（对齐 PrioritySummaryStrip 40px 紧凑条幅规范）。"""
+
+    refresh_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName('plannerProgressStrip')
+        self._state: str = 'empty'
+        self._ratio: float = 0.0
+        self._percent_text: str = '--'
+        self.setFixedHeight(40)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._stripe = QFrame(self)
+        self._stripe.setObjectName('plannerProgressStripe')
+        self._stripe.setFixedWidth(4)
+        outer.addWidget(self._stripe)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(12, 4, 10, 4)
+        body.setSpacing(8)
+        body.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self.title_label = QLabel('执行进度', self)
+        self.title_label.setObjectName('plannerProgressTitle')
+        body.addWidget(self.title_label)
+
+        self.percent_label = QLabel('--', self)
+        self.percent_label.setObjectName('plannerProgressPercent')
+        self.percent_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        body.addWidget(self.percent_label)
+
+        self.progress_bar = QProgressBar(self)
+        self.progress_bar.setObjectName('plannerPlanProgressBar')
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setFixedSize(128, 6)
+        body.addWidget(self.progress_bar)
+
+        self.detail_label = ElidedLabel('', self)
+        self.detail_label.setObjectName('plannerProgressDetail')
+        self.detail_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        body.addWidget(self.detail_label, stretch=1)
+
+        self.refresh_btn = ToolButton(FluentIcon.SYNC, self)
+        self.refresh_btn.setFixedSize(28, 28)
+        self.refresh_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.refresh_btn.setToolTip('刷新一条龙执行进度')
+        self.refresh_btn.clicked.connect(self.refresh_requested.emit)
+        body.addWidget(self.refresh_btn)
+
+        outer.addLayout(body, stretch=1)
+        self.set_progress(state='empty', ratio=0.0, detail='')
+
+    def set_progress(self, *, state: str, ratio: float, detail: str, tooltip: str = '') -> None:
+        """更新进度展示：state 取 empty / pending / running / done。"""
+        self._state = state if state in ('empty', 'pending', 'running', 'done') else 'empty'
+        self._ratio = min(1.0, max(0.0, float(ratio)))
+        is_empty = self._state == 'empty'
+        if is_empty:
+            self._percent_text = '--'
+            bar_value = 0
+        elif self._state == 'done':
+            self._percent_text = '100%'
+            bar_value = 1000
+        else:
+            pct = round(self._ratio * 100)
+            if self._state == 'running':
+                pct = max(1, min(99, pct))
+            self._percent_text = f'{pct}%'
+            bar_value = round(self._ratio * 1000)
+        self.percent_label.setText(self._percent_text)
+        self.percent_label.setVisible(not is_empty)
+        self.progress_bar.setValue(bar_value)
+        self.progress_bar.setVisible(not is_empty)
+        self.detail_label.setText(detail)
+        tip = tooltip or detail
+        self.detail_label.setToolTip(tip)
+        self.setToolTip(tip)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        pal = get_palette()
+        tone = {'empty': 'muted', 'pending': 'muted', 'running': 'blue', 'done': 'green'}.get(self._state, 'muted')
+        spec = pal.tones.get(tone, pal.tones['muted'])
+        track_bg = 'rgba(255, 255, 255, 0.12)' if pal.is_dark else 'rgba(15, 23, 42, 0.09)'
+        self.setStyleSheet(
+            f'QFrame#plannerProgressStrip {{'
+            f' background-color: {pal.subtle_bg};'
+            f' border: 1px solid {pal.subtle_border};'
+            f' border-radius: 8px;'
+            f'}}'
+        )
+        self._stripe.setStyleSheet(
+            f'QFrame#plannerProgressStripe {{'
+            f' background-color: {spec.accent};'
+            f' border: none;'
+            f' border-top-left-radius: 7px;'
+            f' border-bottom-left-radius: 7px;'
+            f'}}'
+        )
+        self.title_label.setStyleSheet(
+            f'QLabel#plannerProgressTitle {{'
+            f' color: {pal.text_primary}; font-size: 12.5px; font-weight: 700;'
+            f' background: transparent; border: none;'
+            f'}}'
+        )
+        pct_color = pal.text_muted if self._state in ('empty', 'pending') else spec.text
+        self.percent_label.setStyleSheet(
+            f'QLabel#plannerProgressPercent {{'
+            f' color: {pct_color}; font-size: 13px; font-weight: 700;'
+            f' background: transparent; border: none;'
+            f'}}'
+        )
+        self.progress_bar.setStyleSheet(
+            f'QProgressBar#plannerPlanProgressBar {{'
+            f' background-color: {track_bg};'
+            f' border: none;'
+            f' border-radius: 3px;'
+            f'}}'
+            f'QProgressBar#plannerPlanProgressBar::chunk {{'
+            f' background-color: {spec.accent};'
+            f' border-radius: 3px;'
+            f'}}'
+        )
+        self.detail_label.setStyleSheet(
+            f'QLabel#plannerProgressDetail {{'
+            f' color: {pal.text_secondary}; font-size: 12px;'
+            f' background: transparent; border: none;'
+            f'}}'
+        )
+
+
+class PlanProgressCell(QWidget):
+    """Tab 2 刷本计划「执行进度」单元格：紧凑场次分数 + 百分比 + 细无边框进度条。"""
+
+    def __init__(
+        self,
+        executed: int,
+        planned: int,
+        *,
+        tracked: bool,
+        skipped: bool = False,
+        missing: bool = False,
+        tooltip_override: str = '',
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setStyleSheet('background: transparent; border: none;')
+        self._executed = max(0, int(executed))
+        self._planned = max(0, int(planned))
+        self._tracked = bool(tracked)
+        self._skipped = bool(skipped)
+        self._missing = bool(missing)
+        self._badge: BadgeLabel | None = None
+        self._main_lbl: QLabel | None = None
+        self._pct_lbl: QLabel | None = None
+        self._bar: QProgressBar | None = None
+
+        if not self._tracked or self._planned <= 0:
+            self._status = 'untracked'
+            self._ratio = 0.0
+            if self._skipped:
+                badge_text, badge_tone = '已跳过', 'amber'
+                tooltip = '该关卡暂未在 OneDragon 副本库收录，写入时已自动跳过'
+            elif self._missing:
+                badge_text, badge_tone = '已移除', 'muted'
+                tooltip = '未在一条龙计划列表中找到对应托管条目（可能已被手动删除）'
+            else:
+                badge_text, badge_tone = '未写入', 'muted'
+                tooltip = '当前核算条目尚未写入一条龙计划，写入后显示执行进度'
+            self.setToolTip(tooltip)
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(6, 2, 6, 2)
+            lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._badge = BadgeLabel(badge_text, tone=badge_tone, compact=True, parent=self)
+            self._badge.setToolTip(tooltip)
+            lay.addWidget(self._badge)
+            self.refresh_theme()
+            return
+
+        if self._executed >= self._planned:
+            self._status = 'done'
+            main_text = f'{self._planned}/{self._planned}'
+            pct_text = '100%'
+            ratio = 1.0
+            tooltip = f'已完成全部 {self._planned} 场'
+        elif self._executed <= 0:
+            self._status = 'pending'
+            main_text = f'0/{self._planned}'
+            pct_text = '0%'
+            ratio = 0.0
+            tooltip = f'尚未开始执行，计划 {self._planned} 场'
+        else:
+            self._status = 'running'
+            main_text = f'{self._executed}/{self._planned}'
+            ratio = self._executed / self._planned
+            pct_text = f'{max(1, min(99, round(ratio * 100)))}%'
+            tooltip = f'已执行 {self._executed} 场，计划 {self._planned} 场，剩余 {self._planned - self._executed} 场'
+
+        if tooltip_override:
+            tooltip = tooltip_override
+        self._ratio = ratio
+        self.setToolTip(tooltip)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(4)
+        lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(4)
+        self._main_lbl = QLabel(main_text, self)
+        self._main_lbl.setToolTip(tooltip)
+        top.addWidget(self._main_lbl)
+        top.addStretch(1)
+        self._pct_lbl = QLabel(pct_text, self)
+        self._pct_lbl.setToolTip(tooltip)
+        top.addWidget(self._pct_lbl)
+        lay.addLayout(top)
+
+        self._bar = QProgressBar(self)
+        self._bar.setObjectName('plannerRowProgressBar')
+        self._bar.setRange(0, 1000)
+        self._bar.setValue(round(ratio * 1000))
+        self._bar.setTextVisible(False)
+        self._bar.setMinimumWidth(0)
+        self._bar.setFixedHeight(4)
+        self._bar.setToolTip(tooltip)
+        lay.addWidget(self._bar)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        if self._badge is not None:
+            self._badge.refresh_theme()
+            return
+        pal = get_palette()
+        tone = {'pending': 'muted', 'running': 'blue', 'done': 'green'}.get(self._status, 'muted')
+        spec = pal.tones.get(tone, pal.tones['muted'])
+        text_color = pal.text_muted if self._status == 'pending' else spec.text
+        weight = '500' if self._status == 'pending' else '600'
+        track_bg = 'rgba(255, 255, 255, 0.12)' if pal.is_dark else 'rgba(15, 23, 42, 0.09)'
+        if self._main_lbl is not None:
+            self._main_lbl.setStyleSheet(
+                f'color: {text_color}; font-size: 12px; font-weight: {weight}; background: transparent; border: none;'
+            )
+        if self._pct_lbl is not None:
+            self._pct_lbl.setStyleSheet(
+                f'color: {text_color}; font-size: 11px; font-weight: {weight}; background: transparent; border: none;'
+            )
+        if self._bar is not None:
+            self._bar.setStyleSheet(
+                f'QProgressBar#plannerRowProgressBar {{'
+                f' background-color: {track_bg};'
+                f' border: none;'
+                f' border-radius: 2px;'
+                f'}}'
+                f'QProgressBar#plannerRowProgressBar::chunk {{'
+                f' background-color: {spec.accent};'
+                f' border-radius: 2px;'
+                f'}}'
+            )
+
+
 class PlanStageHeaderWidget(QFrame):
     """Tab 2 刷本计划的跨列分组头行（标识代理人顺位阶段或全局沉底阶段）。"""
 
@@ -1322,13 +1677,13 @@ class PlanStageHeaderWidget(QFrame):
         status_tone: str = 'muted',
         metrics_text: str = '',
         accent_tone: str = 'blue',
+        progress_text: str = '',
+        progress_tone: str = 'muted',
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName('plannerStageHeader')
         self._accent_tone = accent_tone
-        self._lead_tone = lead_tone
-        self._status_tone = status_tone
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1350,11 +1705,13 @@ class PlanStageHeaderWidget(QFrame):
         self.title_label = QLabel(title, self)
         body.addWidget(self.title_label)
 
-        self.subtitle_label = QLabel(subtitle, self) if subtitle else None
+        self.subtitle_label = ElidedLabel(subtitle, self) if subtitle else None
         if self.subtitle_label is not None:
-            body.addWidget(self.subtitle_label)
-
-        body.addStretch(1)
+            self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self.subtitle_label.setToolTip(subtitle)
+            body.addWidget(self.subtitle_label, stretch=1)
+        else:
+            body.addStretch(1)
 
         self.status_badge = (
             BadgeLabel(status_text, tone=status_tone, compact=True, parent=self)
@@ -1363,6 +1720,14 @@ class PlanStageHeaderWidget(QFrame):
         )
         if self.status_badge is not None:
             body.addWidget(self.status_badge)
+
+        self.progress_badge = (
+            BadgeLabel(progress_text, tone=progress_tone, compact=True, parent=self)
+            if progress_text
+            else None
+        )
+        if self.progress_badge is not None:
+            body.addWidget(self.progress_badge)
 
         self.metrics_label = QLabel(metrics_text, self) if metrics_text else None
         if self.metrics_label is not None:
@@ -1395,6 +1760,8 @@ class PlanStageHeaderWidget(QFrame):
             )
         if self.status_badge is not None:
             self.status_badge.refresh_theme()
+        if self.progress_badge is not None:
+            self.progress_badge.refresh_theme()
         if self.metrics_label is not None:
             self.metrics_label.setStyleSheet(
                 f'color: {pal.text_secondary}; font-size: 12px; font-weight: 600; background: transparent; border: none;'

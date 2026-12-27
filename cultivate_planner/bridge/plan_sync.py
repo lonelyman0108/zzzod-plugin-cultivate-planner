@@ -51,6 +51,8 @@ class PlanSyncResult:
     notorious_hunt_removed: int = 0
     new_managed_charge_plan_ids: list[str] = field(default_factory=list)
     new_managed_notorious_hunt_ids: list[str] = field(default_factory=list)
+    charge_entry_plan_ids: list[str] = field(default_factory=list)
+    hunt_entry_plan_ids: list[str] = field(default_factory=list)
     skipped_invalid: list[str] = field(default_factory=list)
 
 
@@ -92,6 +94,7 @@ def apply_plan_summary(
     # 1. 写入体力计划（ChargePlanConfig）
     if opts.sync_charge_plan and charge_config is not None:
         valid_items: list[ChargePlanItem] = []
+        charge_entry_ids: list[str] = []
         for entry in summary.charge_plan_entries:
             item = entry_to_charge_plan_item(entry, opts)
             if ctx is not None and getattr(ctx, 'compendium_service', None) is not None:
@@ -100,8 +103,10 @@ def apply_plan_summary(
                     result.skipped_invalid.append(
                         f'体力计划[{entry.category_name}/{entry.mission_type_name}/{entry.mission_name}]: {err}'
                     )
+                    charge_entry_ids.append('')
                     continue
             valid_items.append(item)
+            charge_entry_ids.append(str(item.plan_id or ''))
 
         if opts.write_mode == PlanWriteMode.OVERWRITE_ALL:
             result.charge_plan_removed = len(charge_config.plan_list)
@@ -120,6 +125,7 @@ def apply_plan_summary(
 
         charge_config.save()
         result.charge_plan_written = len(valid_items)
+        result.charge_entry_plan_ids = charge_entry_ids
         if opts.write_mode == PlanWriteMode.APPEND:
             result.new_managed_charge_plan_ids = [
                 *(existing_managed_charge_ids or []),
@@ -129,10 +135,12 @@ def apply_plan_summary(
             result.new_managed_charge_plan_ids = [it.plan_id for it in valid_items if it.plan_id]
     else:
         result.new_managed_charge_plan_ids = list(existing_managed_charge_ids or [])
+        result.charge_entry_plan_ids = [''] * len(summary.charge_plan_entries)
 
     # 2. 写入恶名狩猎计划（NotoriousHuntConfig）
     if opts.sync_notorious_hunt and notorious_config is not None:
         valid_hunt_items: list[ChargePlanItem] = []
+        hunt_entry_ids: list[str] = []
         for entry in summary.notorious_hunt_entries:
             item = entry_to_charge_plan_item(entry, opts)
             if ctx is not None and getattr(ctx, 'compendium_service', None) is not None:
@@ -141,8 +149,10 @@ def apply_plan_summary(
                     result.skipped_invalid.append(
                         f'恶名狩猎[{entry.mission_type_name}]: {err}'
                     )
+                    hunt_entry_ids.append('')
                     continue
             valid_hunt_items.append(item)
+            hunt_entry_ids.append(str(item.plan_id or ''))
 
         if opts.write_mode == PlanWriteMode.OVERWRITE_ALL:
             result.notorious_hunt_removed = len(notorious_config.plan_list)
@@ -160,6 +170,7 @@ def apply_plan_summary(
 
         notorious_config.save()
         result.notorious_hunt_written = len(valid_hunt_items)
+        result.hunt_entry_plan_ids = hunt_entry_ids
         if opts.write_mode == PlanWriteMode.APPEND:
             result.new_managed_notorious_hunt_ids = [
                 *(existing_managed_notorious_ids or []),
@@ -171,5 +182,6 @@ def apply_plan_summary(
             ]
     else:
         result.new_managed_notorious_hunt_ids = list(existing_managed_notorious_ids or [])
+        result.hunt_entry_plan_ids = [''] * len(summary.notorious_hunt_entries)
 
     return result

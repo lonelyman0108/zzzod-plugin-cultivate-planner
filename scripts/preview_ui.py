@@ -205,6 +205,13 @@ def main() -> int:
         default='aggregate',
         help='排程策略（aggregate=合并总算 / sequential=按代理人顺位）',
     )
+    parser.add_argument(
+        '--simulate-progress',
+        action='store_true',
+        help='写入演示计划并模拟一条龙部分执行，用于预览刷本计划页执行进度',
+    )
+    parser.add_argument('--width', type=int, default=1200, help='预览窗口宽度（如 1008 模拟宿主 1140 默认内容区）')
+    parser.add_argument('--height', type=int, default=840, help='预览窗口高度（如 680 模拟宿主 760 默认内容区）')
     parser.add_argument('--screenshot', type=str, default='', help='无头渲染各分页截图至指定目录后退出')
     args = parser.parse_args()
 
@@ -228,7 +235,7 @@ def main() -> int:
         if is_dark
         else 'QMainWindow { background-color: #f3f3f3; }'
     )
-    win.resize(1200, 840)
+    win.resize(max(800, args.width), max(560, args.height))
 
     iface = CultivatePlannerInterface(ctx, parent=win)
     win.setCentralWidget(iface)
@@ -257,6 +264,42 @@ def main() -> int:
         else PlanScheduleMode.AGGREGATE.value
     )
     iface._set_combo_by_data(iface.schedule_mode_quick_combo, target_sched)
+
+    if args.simulate_progress:
+        from cultivate_planner.ui.planner_interface import aggregate_plan_entries
+
+        iface._on_write_plans_clicked()
+        charge_cfg = ctx.run_context.get_config(app_id='charge_plan')
+        hunt_cfg = ctx.run_context.get_config(app_id='notorious_hunt')
+        charge_by_id = {
+            str(getattr(item, 'plan_id', '') or ''): item
+            for item in getattr(charge_cfg, 'plan_list', []) or []
+        }
+        hunt_by_id = {
+            str(getattr(item, 'plan_id', '') or ''): item
+            for item in getattr(hunt_cfg, 'plan_list', []) or []
+        }
+        written_charge = iface._state.written_charge_plan_ids
+        written_hunt = iface._state.written_notorious_hunt_ids
+        agg_rows = aggregate_plan_entries(iface._last_summary) if iface._last_summary is not None else []
+        charge_rows = [r for r in agg_rows if r.target_plan == 'charge_plan']
+        for charge_idx, row in enumerate(charge_rows):
+            for target_plan, entry_idx in row.entry_refs:
+                if target_plan != 'charge_plan' or entry_idx >= len(written_charge):
+                    continue
+                item = charge_by_id.get(written_charge[entry_idx])
+                if item is None:
+                    continue
+                if charge_idx == 0:
+                    item.run_times = item.plan_times
+                elif charge_idx <= 2 and item.plan_times > 1:
+                    item.run_times = max(1, item.plan_times // 2)
+        for pid in written_hunt:
+            hunt_item = hunt_by_id.get(pid)
+            if hunt_item is not None and hunt_item.plan_times > 1:
+                hunt_item.run_times = 1
+                break
+        iface._refresh_live_progress(force=True)
 
     win.show()
     app.processEvents()

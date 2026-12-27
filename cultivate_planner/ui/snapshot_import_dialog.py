@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout
@@ -27,10 +28,12 @@ class SnapshotImportDialog(MessageBoxBase):
         *,
         last_json: str = '',
         last_summary: str = '',
+        on_open_guide: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.parsed_snapshot: CultivateSnapshot | None = None
         self._last_json: str = (last_json or '').strip()
+        self._on_open_guide = on_open_guide
 
         self.viewLayout.addWidget(SubtitleLabel('导入官方养成快照 JSON', self))
 
@@ -57,6 +60,11 @@ class SnapshotImportDialog(MessageBoxBase):
         self.load_last_btn.clicked.connect(self._on_load_last_snapshot)
         btn_row.addWidget(self.load_last_btn)
         btn_row.addStretch(1)
+
+        self.guide_btn = PushButton(FluentIcon.DOWNLOAD, '安装采集脚本', self)
+        self.guide_btn.setToolTip('打开浏览器脚本管理器与配套采集脚本三步配置引导')
+        self.guide_btn.clicked.connect(self._on_guide_clicked)
+        btn_row.addWidget(self.guide_btn)
         self.viewLayout.addLayout(btn_row)
 
         self.json_edit = PlainTextEdit(self)
@@ -82,6 +90,18 @@ class SnapshotImportDialog(MessageBoxBase):
     def _on_load_last_snapshot(self) -> None:
         if self._last_json:
             self.json_edit.setPlainText(self._last_json)
+
+    def _on_guide_clicked(self) -> None:
+        if self._on_open_guide is not None:
+            self._on_open_guide()
+            return
+        from .userscript_guide_dialog import UserscriptGuideDialog
+
+        dlg = UserscriptGuideDialog(parent=self.window())
+        try:
+            dlg.exec()
+        finally:
+            dlg.deleteLater()
 
     def _on_paste_clipboard(self) -> None:
         cb = QApplication.clipboard()

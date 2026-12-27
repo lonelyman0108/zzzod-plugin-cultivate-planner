@@ -19,7 +19,7 @@
 | Phase 3 | OneDragon 计划桥接层（`bridge/`） | ✅ 已完成 | 同进程读写 `ChargePlanConfig` / `NotoriousHuntConfig`、`plan_id` 托管替换、本地快照持久化 |
 | Phase 4 | 浏览器脚本猫采集器 + PySide6 离线规划界面 | ✅ 已完成 | `userscript/zzz-onedragon-cultivate-exporter.user.js` + `SnapshotImportDialog` + `CultivatePlannerInterface` + `preview_ui.py` |
 | Phase 5 | 插件装配与商店契约校验 | ✅ 已完成 | `plugin.json` (`risk: ["clipboard"]`) / `const.py` / `factory.py` / `app.py` / `app_setting.py` + 24 项单测 & `ruff` & `node --check` 全绿 |
-| Phase 6 | 真实浏览器采集实测、体验优化与 Windows 端验收 | 进行中（v0.4.0 方案 C 双栏脚本、顺位排程与通用资源沉底策略已验收，待 Win 终验） | 真号采集全通 + 脚本 v0.4.0 方案 C 左右双栏与采集/复制双主按钮接力、本地时区导出 + 插件双主题样式系统、本地时区显示、滚屏防跳顶、筛选/快捷勾选、结构化缺口表格、设置页对齐与大额数值防截断 + 双排程策略（合并总算 / 按代理人顺位）、可拖拽顺位工作台、通用资源沉底策略、深度追猎三态、周本共享配额修复与同步防呆；待同步 Windows 验收 |
+| Phase 6 | 真实浏览器采集实测、体验优化与 Windows 端验收 | 进行中（v0.5.0 执行进度追踪与采集脚本引导已验收，待 Win 终验） | 真号采集全通 + 脚本 v0.4.0 方案 C 左右双栏与采集/复制双主按钮接力、本地时区导出 + 插件双主题样式系统、本地时区显示、滚屏防跳顶、筛选/快捷勾选、结构化缺口表格、设置页对齐与大额数值防截断 + 双排程策略（合并总算 / 按代理人顺位）、可拖拽顺位工作台、通用资源沉底策略、深度追猎三态、周本共享配额修复与同步防呆 + 执行进度追踪与采集脚本配置引导；待同步 Windows 验收 |
 
 ---
 
@@ -110,8 +110,14 @@
   - 新增 `CardSplitStrategy`（默认 `AUTO_DAILY` 按每日估算电量自动选取最大可整除卡数：240/320 → 4 卡、300 → 5 卡，支持固定 1~5 卡），解决每日定时一条龙固定 5 卡（100 电量）在 240/320 电量下余留溢出的问题；
   - 在「刷本计划」工具栏与「核算与写入设置」接入拆卡策略双向联动控件与实时余留状态徽章；
   - 加固快照持久化与重开自动恢复：补齐 `equipped_weapon.promotes` 序列化、Windows 原子替换 `PermissionError` 回退、UTF-8 BOM 兼容、`showEvent` 跨入口/切实例自动刷新、损坏/写入错误显式提示，以及导入弹窗「载入上次快照」功能。
+- [x] 刷本计划执行进度追踪与官方养成页入口（`v0.5.0` / `versionCode: 6`）：
+  - 新增 `cultivate_planner/bridge/plan_progress.py`：写入时通过 `PlanSyncResult` 与 `InstancePlannerState` 持久化 1:1 `written_charge_plan_ids` / `written_notorious_hunt_ids` 映射与方案指纹 `last_written_plan_hash`，按 `plan_id` 精确读取 OneDragon 实时 `run_times` 并二次核验副本目标未原地改配（老状态兜底多趟签名匹配）；自动联动折算深度追猎双队列重叠场次、明细行进度与剩余电量，区分未收录跳过项与手动移除项，按未截断 `raw_run_times` 精确核算降卡增次已耗电量；
+  - `state_store.py` 新增线程锁、线程隔离临时文件与 `(mtime_ns, size, blake2b)` 状态指纹 `state_stamp()`，`showEvent`、`_refresh_live_progress()`、`_save_state()`、`_on_write_plans_clicked()` 与 `import_snapshot()` 同步校验并合并外部写入元数据，防止 `app.py` 后台写入或跨入口修改状态后内存态过期、反写覆盖或产生孤儿计划；
+  - `styles.py` / `planner_interface.py` 对齐 `PrioritySummaryStrip` 规范新增 40px `PlanProgressStrip`（自适应百分比 + 无边框扁平进度条 + 自动省略明细 + 紧凑刷新图标按钮）、`PlanProgressCell`（`QProgressBar` 最小宽归零防超列，未写入/方案变更时自动隐藏该列并跳过构造控件）、`ShortfallCellWidget` 按实测像素宽度动态折行与精简 `InventoryStrip` 标签，确保默认 `1140×760` 宿主窗口下 6 字技能芯片、带单位条目与大额库存均零裁切；
+  - `const.py` 新增 `OFFICIAL_GUIDE_CN_URL` / `OFFICIAL_GUIDE_GLOBAL_URL` 及 ScriptCat / Tampermonkey / jsDelivr / GitHub Raw 采集脚本安装常量，新增支持无边框滚动、主题热切换与外链失败反馈的 `userscript_guide_dialog.py` 三步引导弹窗（弹窗 `exec()` 后均释放 `deleteLater()`）；头部信息条右侧复用 `DropDownPushButton + RoundMenu` 提供「养成页与脚本」下拉入口，`SnapshotImportDialog` 同步提供「安装采集脚本」快捷按钮；
+  - 补充 `tests/test_plan_progress.py`、`tests/test_plan_sync.py` 与 `tests/test_ui_and_plugin_contract.py` 回归测试，`scripts/preview_ui.py` 新增 `--simulate-progress`、`--width`、`--height` 预览参数。
 - [ ] 将仓库同步至 Windows 端 OneDragon `plugins/.dev/zzzod-plugin-cultivate-planner/`
 - [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、写入计划后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
 
-**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式视觉验收）全通过，双模式与全拆卡策略总电量精确守恒；`pytest -v tests`（47 passed）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
+**验证结果**：真号浏览器全链路采集 + 双端（Userscript v0.4.0 4 态 + 插件浅/深双主题实机 33 人快照及演示快照顺位/合并模式视觉验收）全通过，双模式与全拆卡策略总电量精确守恒；`pytest -v tests`（67 passed）、`ruff check cultivate_planner scripts tests`、`node --check` 全部通过。  
 **阻塞项**：待同步至 Windows 端 OneDragon 实机验收 GUI 集成与热重载

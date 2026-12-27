@@ -154,7 +154,10 @@ def test_state_store_priority_order_and_legacy_compat(tmp_path: Path) -> None:
     state = InstancePlannerState(
         targets=[t1, t2, t3],
         priority_avatar_ids=[103, 101],
+        written_charge_plan_ids=['c1', '', 'c2'],
+        written_notorious_hunt_ids=['h1'],
         last_written_snapshot_at='2026-12-03T09:30:00Z',
+        last_written_plan_hash='abc123',
     )
     assert [t.avatar_id for t in state.ordered_enabled_targets()] == [103, 101, 102]
 
@@ -170,8 +173,12 @@ def test_state_store_priority_order_and_legacy_compat(tmp_path: Path) -> None:
 
     store.save(2, state)
     reloaded = store.load(2)
+    assert store.state_mtime_ns(2) is not None
     assert reloaded.priority_avatar_ids == [103, 101, 102]
+    assert reloaded.written_charge_plan_ids == ['c1', '', 'c2']
+    assert reloaded.written_notorious_hunt_ids == ['h1']
     assert reloaded.last_written_snapshot_at == '2026-12-03T09:30:00Z'
+    assert reloaded.last_written_plan_hash == 'abc123'
 
     reloaded.reset_priority_order()
     assert reloaded.priority_avatar_ids == [101, 102, 103]
@@ -184,7 +191,10 @@ def test_state_store_priority_order_and_legacy_compat(tmp_path: Path) -> None:
     )
     legacy_loaded = store.load(3)
     assert legacy_loaded.priority_avatar_ids == []
+    assert legacy_loaded.written_charge_plan_ids == []
+    assert legacy_loaded.written_notorious_hunt_ids == []
     assert legacy_loaded.last_written_snapshot_at == ''
+    assert legacy_loaded.last_written_plan_hash == ''
     assert [t.avatar_id for t in legacy_loaded.ordered_enabled_targets()] == [101, 102]
 
 

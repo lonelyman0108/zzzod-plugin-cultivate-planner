@@ -435,9 +435,9 @@ def test_plan_table_aggregates_splits_with_shortfall_badges_and_writes_losslessl
     assert len(agg) < total_raw
     assert iface.plan_table.rowCount() == len(agg)
 
-    # 校验每一行第 4 列均为结构化 ShortfallCellWidget 且包含非空缺口徽章
+    # 校验每一行第 6 列均为结构化 ShortfallCellWidget 且包含非空缺口徽章
     for r in range(iface.plan_table.rowCount()):
-        cell = iface.plan_table.cellWidget(r, 4)
+        cell = iface.plan_table.cellWidget(r, 5)
         assert isinstance(cell, ShortfallCellWidget)
         assert len(cell._pills) >= 1
 
@@ -529,6 +529,7 @@ def test_format_sync_timestamp_and_userscript_local_iso(tmp_path: Path, monkeypa
 
     # 校验 Tab 2 预计电量列宽与 Tab 3 千万级数值列宽（防 6 位电量与千万级丁尼截断）
     assert iface.plan_table.columnWidth(3) >= 110, f'预计电量列宽偏窄：{iface.plan_table.columnWidth(3)}'
+    assert iface.plan_table.isColumnHidden(4), '未写入计划时应隐藏执行进度列以保留缺口列宽度'
     assert iface.material_table.columnWidth(2) >= 120, f'背包持有列宽偏窄：{iface.material_table.columnWidth(2)}'
     assert iface.material_table.columnWidth(3) >= 120, f'总需求列宽偏窄：{iface.material_table.columnWidth(3)}'
     assert iface.material_table.columnWidth(5) >= 140, f'净缺口列宽偏窄：{iface.material_table.columnWidth(5)}'
@@ -772,7 +773,7 @@ def test_plan_table_sequential_stage_headers_no_cross_agent_merge_and_filter_hid
     for r in range(iface.plan_table.rowCount()):
         w = iface.plan_table.cellWidget(r, 0)
         if isinstance(w, PlanStageHeaderWidget):
-            assert iface.plan_table.columnSpan(r, 0) == 5
+            assert iface.plan_table.columnSpan(r, 0) == 6
             headers.append(w)
     assert len(headers) == 4
     assert headers[0].lead_badge.text() == '#1'
@@ -1057,3 +1058,501 @@ def test_reopen_and_restart_auto_loads_last_imported_snapshot(tmp_path: Path, mo
     for w in (iface1, iface2, iface3, iface4):
         w.close()
     app.processEvents()
+
+
+def test_plan_execution_progress_strip_rows_and_stage_headers(tmp_path: Path, monkeypatch) -> None:
+    """校验刷本计划页读取一条龙实时 run_times：未写入提示、总进度条、行内进度与分组头进度。"""
+    from cultivate_planner.core.models import PlanScheduleMode
+    from cultivate_planner.ui.planner_interface import aggregate_plan_entries
+    from cultivate_planner.ui.styles import PlanProgressCell, PlanStageHeaderWidget
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot()
+    iface.import_snapshot(snap)
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+    assert iface._last_summary is not None
+
+    # 1) 写入前：总览条提示尚未写入且隐藏空进度条，表格隐藏「执行进度」列以保持缺口列宽裕
+    assert iface.plan_progress_strip._state == 'empty'
+    assert '尚未写入计划' in iface.plan_progress_strip.detail_label.text()
+    assert iface.plan_progress_strip.percent_label.isHidden()
+    assert iface.plan_progress_strip.progress_bar.isHidden()
+    assert iface.plan_table.isColumnHidden(4)
+
+    # 2) 写入计划后：展开「执行进度」列，总览条进入待执行状态 0%
+    iface._on_write_plans_clicked()
+    app.processEvents()
+    strip = iface.plan_progress_strip
+    assert not hasattr(iface, '_progress_timer')  # 已移除定时轮询，改为打开/切页/手动刷新
+    assert iface._progress_report.is_tracked
+    assert not iface.plan_table.isColumnHidden(4)
+    assert iface.plan_table.columnWidth(4) >= 100, f'执行进度列宽偏窄：{iface.plan_table.columnWidth(4)}'
+    assert strip._state == 'pending'
+    assert strip.percent_label.text() == '0%'
+    assert '尚未开始执行' in strip.detail_label.text()
+    assert all(
+        iface.plan_table.cellWidget(r, 4)._status == 'pending'
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
+    )
+
+    # 3) 模拟一条龙执行：按 written_charge_plan_ids 查表完成首个聚合行，并让另一个多场条目推进 1 场
+    charge_cfg = configs['charge_plan']
+    hunt_cfg = configs['notorious_hunt']
+    charge_by_id = {str(p.plan_id): p for p in charge_cfg.plan_list}
+    hunt_by_id = {str(p.plan_id): p for p in hunt_cfg.plan_list}
+    written_charge = iface._state.written_charge_plan_ids
+    agg = aggregate_plan_entries(iface._last_summary)
+    first_charge_row = next(r for r in agg if r.target_plan == 'charge_plan')
+    for target_plan, idx in first_charge_row.entry_refs:
+        if target_plan == 'charge_plan' and idx < len(written_charge):
+            item = charge_by_id.get(written_charge[idx])
+            if item is not None:
+                item.run_times = item.plan_times
+    partial_row = next(
+        (
+            r
+            for r in agg
+            if r is not first_charge_row
+            and r.total_runs > 1
+            and r.target_plan == 'charge_plan'
+        ),
+        None,
+    )
+    if partial_row is not None:
+        for target_plan, idx in partial_row.entry_refs[:1]:
+            if target_plan == 'charge_plan' and idx < len(written_charge):
+                item = charge_by_id.get(written_charge[idx])
+                if item is not None:
+                    item.run_times = 1
+    for pid in iface._state.written_notorious_hunt_ids:
+        hunt_item = hunt_by_id.get(pid)
+        if hunt_item is not None:
+            hunt_item.run_times = 1
+            break
+
+    # 仅切回「刷本计划」分页即自动触发一次进度读取（无需额外点击刷新按钮）
+    iface.pivot.setCurrentItem('plans')
+    iface.stack.setCurrentIndex(1)
+    app.processEvents()
+
+    report = iface._progress_report
+    assert report.executed_runs > 0
+    assert strip._state == 'running'
+    assert strip.percent_label.text().endswith('%') and strip.percent_label.text() != '0%'
+    assert 0 < strip.progress_bar.value() < 1000
+    assert '已执行' in strip.detail_label.text()
+    assert '剩余电量' in strip.detail_label.text()
+
+    progress_cells = [
+        iface.plan_table.cellWidget(r, 4)
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
+    ]
+    statuses = {c._status for c in progress_cells}
+    assert 'done' in statuses
+    if partial_row is not None:
+        assert 'running' in statuses
+    done_cell = next(c for c in progress_cells if c._status == 'done')
+    assert done_cell._bar is not None and done_cell._bar.value() == 1000
+    assert done_cell._executed == done_cell._planned
+
+    # 4) 顺位模式分组头展示精简进度徽章（不再重复「本段」前缀，0 场不挂徽章）
+    headers = [
+        iface.plan_table.cellWidget(r, 0)
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 0), PlanStageHeaderWidget)
+    ]
+    assert headers
+    header_badges = [h.progress_badge for h in headers if h.progress_badge is not None]
+    assert header_badges
+    assert all(not b.text().startswith('本段') for b in header_badges)
+    assert any(b.text() == '已完成' or b.text().endswith(' 场') for b in header_badges)
+
+    # 5) 切换深色主题后再切回浅色，确保新进度组件刷新无异常
+    from qfluentwidgets import Theme, setTheme
+
+    setTheme(Theme.DARK)
+    iface._on_theme_changed()
+    app.processEvents()
+    setTheme(Theme.LIGHT)
+    iface._on_theme_changed()
+    app.processEvents()
+
+    # 6) 模拟全部完成：总览条切换为 100% 绿色完成态
+    for item in [*charge_cfg.plan_list, *hunt_cfg.plan_list]:
+        item.run_times = item.plan_times
+    iface.plan_progress_strip.refresh_btn.click()
+    app.processEvents()
+    assert strip._state == 'done'
+    assert strip.percent_label.text() == '100%'
+    assert strip.progress_bar.value() == 1000
+    assert '全部完成' in strip.detail_label.text()
+
+    # 7) 改动核算方案但尚未重新写入：隐藏进度列并提示先写入新方案
+    from cultivate_planner.core.models import CardSplitStrategy
+
+    iface._set_combo_by_data(iface.card_split_quick_combo, CardSplitStrategy.FIXED_1.value)
+    app.processEvents()
+    assert not iface._progress_report.is_tracked
+    assert strip._state == 'empty'
+    assert strip.percent_label.isHidden()
+    assert '已变更' in strip.detail_label.text()
+    assert iface.plan_table.isColumnHidden(4)
+
+    iface.close()
+    app.processEvents()
+
+
+def test_background_app_write_prevents_stale_overwrite_and_orphans(tmp_path: Path, monkeypatch) -> None:
+    """回归：后台真实 CultivatePlannerApp 写入后，常驻 UI 刷新、改目标保存及重新写入均不反写覆盖或产生孤儿计划。"""
+    import importlib
+    import sys
+    import types
+    from dataclasses import dataclass
+
+    from cultivate_planner.core.models import PlanWriteMode
+
+    @dataclass
+    class _FakeOpResult:
+        is_success: bool
+        status: str = ''
+
+    class _FakeZApplication:
+        def __init__(self, ctx, **_kwargs) -> None:
+            self.ctx = ctx
+
+        def round_success(self, status: str = '') -> _FakeOpResult:
+            return _FakeOpResult(True, status)
+
+        def round_fail(self, status: str = '') -> _FakeOpResult:
+            return _FakeOpResult(False, status)
+
+    fake_node = types.ModuleType('one_dragon.base.operation.operation_node')
+    fake_node.operation_node = lambda **_kw: (lambda fn: fn)  # type: ignore[attr-defined]
+    fake_rr = types.ModuleType('one_dragon.base.operation.operation_round_result')
+    fake_rr.OperationRoundResult = _FakeOpResult  # type: ignore[attr-defined]
+    fake_zapp = types.ModuleType('zzz_od.application.zzz_application')
+    fake_zapp.ZApplication = _FakeZApplication  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, 'one_dragon.base.operation.operation_node', fake_node)
+    monkeypatch.setitem(sys.modules, 'one_dragon.base.operation.operation_round_result', fake_rr)
+    monkeypatch.setitem(sys.modules, 'zzz_od.application.zzz_application', fake_zapp)
+    sys.modules.pop('cultivate_planner.app', None)
+    app_mod = importlib.import_module('cultivate_planner.app')
+    CultivatePlannerApp = app_mod.CultivatePlannerApp
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot()
+    iface.import_snapshot(snap)
+    iface._on_write_plans_clicked()
+    app.processEvents()
+    old_ids = list(iface._state.written_charge_plan_ids)
+    assert old_ids
+    expected_count = len(configs['charge_plan'].plan_list)
+
+    # 开启 auto_write_on_run 并直接执行真实后台应用 sync_and_update_plans()（无需伪造 mtime 拨快）
+    planner_cfg = configs[const.APP_ID]
+    planner_cfg.auto_write_on_run = True
+    planner_cfg.write_mode = PlanWriteMode.MANAGED_REPLACE.value
+    bg_app = CultivatePlannerApp(iface.ctx, instance_idx=1)
+    bg_res = bg_app.sync_and_update_plans()
+    assert bg_res.is_success
+
+    store = iface._get_store()
+    bg_state = store.load(1)
+    bg_written_ids = list(bg_state.written_charge_plan_ids)
+    assert bg_written_ids and bg_written_ids != old_ids
+    assert len(configs['charge_plan'].plan_list) == expected_count
+
+    # 1) 用户在旧常驻页面未刷新时直接保存 UI 改动（如勾选/修改状态），不应覆盖磁盘上后台刚写入的托管 ID
+    iface._state.strip_mindscape_bonus = False
+    iface._save_state()
+    after_ui_save = store.load(1)
+    assert after_ui_save.written_charge_plan_ids == bg_written_ids
+    assert after_ui_save.managed_charge_plan_ids == bg_state.managed_charge_plan_ids
+
+    # 2) 后台再次写入一批新 ID 后，界面未先点刷新而直接点「写入计划」，也应先合并最新托管 ID 替换干净（零孤儿）
+    bg_res2 = bg_app.sync_and_update_plans()
+    assert bg_res2.is_success
+    bg_written_ids2 = list(store.load(1).written_charge_plan_ids)
+    assert bg_written_ids2 != bg_written_ids
+    iface._on_write_plans_clicked()
+    app.processEvents()
+    assert len(configs['charge_plan'].plan_list) == expected_count
+
+    # 3) 后台第三次写入并推进首项 1 场，界面点击刷新自动重载新批次并显示正确进度
+    bg_res3 = bg_app.sync_and_update_plans()
+    assert bg_res3.is_success
+    bg_written_ids3 = list(store.load(1).written_charge_plan_ids)
+    configs['charge_plan'].plan_list[0].run_times = 1
+    iface.plan_progress_strip.refresh_btn.click()
+    app.processEvents()
+    assert iface._state.written_charge_plan_ids == bg_written_ids3
+    assert iface._progress_report.is_tracked
+    assert iface._progress_report.executed_runs >= 1
+
+    iface.close()
+    app.processEvents()
+
+
+def test_new_snapshot_same_fingerprint_and_legacy_empty_hash_do_not_reuse_old_progress(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """回归：导入新快照即使核算指纹碰巧相同，以及老状态无方案指纹时，均不得误沿用旧快照进度。"""
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap1 = _make_three_agent_shared_dungeon_snapshot()
+    snap1.exported_at = '2026-12-26T10:00:00+08:00'
+    iface.import_snapshot(snap1)
+    iface._on_write_plans_clicked()
+    app.processEvents()
+
+    # 将旧快照的全部托管计划置为 100% 完成
+    for item in [*configs['charge_plan'].plan_list, *configs['notorious_hunt'].plan_list]:
+        item.run_times = item.plan_times
+    iface._refresh_live_progress(force=True)
+    assert iface._progress_report.ratio == 1.0
+
+    # 1) 导入一份时间戳不同但缺口完全一致的新快照（指纹相同）→ 未重新写入前必须判定不同步，不得显示 100%
+    snap2 = _make_three_agent_shared_dungeon_snapshot()
+    snap2.exported_at = '2026-12-27T10:00:00+08:00'
+    iface.import_snapshot(snap2)
+    app.processEvents()
+    assert not iface._progress_report.is_tracked
+    assert iface.plan_progress_strip._state == 'empty'
+    assert iface.plan_table.isColumnHidden(4)
+    assert '已变更' in iface.plan_progress_strip.detail_label.text()
+
+    # 2) 老版本升级状态（无 last_written_plan_hash，即使同时间戳）也不应盲目放行
+    iface._on_write_plans_clicked()
+    iface._state.last_written_plan_hash = ''
+    iface._refresh_live_progress(force=True)
+    assert not iface._progress_report.is_tracked
+    assert iface.plan_table.isColumnHidden(4)
+
+    iface.close()
+    app.processEvents()
+
+
+def test_host_default_window_populated_layout_zero_overflow(tmp_path: Path, monkeypatch) -> None:
+    """回归：在宿主默认窗口等价内容区（1008×680）下，有大额库存、6 字技能芯片与单位说明时零裁切零溢出。"""
+    from PySide6.QtWidgets import QMainWindow
+
+    from cultivate_planner.ui.styles import (
+        PlanProgressCell,
+        ShortfallBadgeItem,
+        ShortfallCellWidget,
+    )
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    win = QMainWindow()
+    win.resize(1008, 680)
+    win.setCentralWidget(iface)
+    try:
+        win.show()
+        snap = _make_three_agent_shared_dungeon_snapshot()
+        snap.inventory_by_name['丁尼'] = 18_543_210
+        snap.inventory_by_name['资深调查员记录'] = 1_240
+        snap.inventory_by_name['音擎能源模块'] = 1_050
+        snap.inventory_by_name['「仓鼠笼」访问器'] = 18
+        iface.import_snapshot(snap)
+        iface.pivot.setCurrentItem('plans')
+        iface.stack.setCurrentIndex(1)
+        iface._on_write_plans_clicked()
+        app.processEvents()
+
+        # 1) 有大额库存数据时，库存信息条 + 右侧「养成页与脚本」下拉按钮不得超出容器宽度
+        assert iface.inventory_strip.minimumSizeHint().width() <= iface.inventory_strip.width()
+
+        # 2) 展开「执行进度」列后，第 4 列进度格与第 5 列缺口格均不超出所在列宽
+        col4_w = iface.plan_table.columnWidth(4)
+        col5_w = iface.plan_table.columnWidth(5)
+        assert not iface.plan_table.isColumnHidden(4)
+        assert col4_w >= 104
+        for r in range(iface.plan_table.rowCount()):
+            w4 = iface.plan_table.cellWidget(r, 4)
+            if isinstance(w4, PlanProgressCell):
+                assert w4.minimumSizeHint().width() <= col4_w
+            w5 = iface.plan_table.cellWidget(r, 5)
+            if isinstance(w5, ShortfallCellWidget):
+                assert w5.minimumSizeHint().width() <= col5_w
+
+        # 3) 显式校验 6 字技能芯片三阶组合与带长单位说明的经验书行均不超出第 5 列实测宽度
+        chip_cell = ShortfallCellWidget(
+            items=[
+                ShortfallBadgeItem(name='基础电击芯片', lack=18, tier=1),
+                ShortfallBadgeItem(name='进阶电击芯片', lack=45, tier=2),
+                ShortfallBadgeItem(name='特化电击芯片', lack=165, tier=3),
+            ],
+            category_name='实战模拟室',
+        )
+        exp_cell = ShortfallCellWidget(
+            items=[
+                ShortfallBadgeItem(
+                    name='资深调查员记录',
+                    lack=250,
+                    tier=3,
+                    unit='（折合 750,000 经验）',
+                ),
+            ],
+            category_name='实战模拟室',
+        )
+        assert chip_cell.minimumSizeHint().width() <= col5_w
+        assert exp_cell.minimumSizeHint().width() <= col5_w
+
+        # 4) 开启宿主循环模式时，总览条 tooltip 包含循环清零提示
+        configs['charge_plan'].loop = True
+        iface._refresh_live_progress(force=True)
+        assert '循环' in iface.plan_progress_strip.toolTip()
+
+        # 5) 全部写入条目因未收录被跳过时，总览条给出跳过说明且表格展示「已跳过」徽章而非误报未找到
+        assert iface._last_summary is not None
+        iface._state.written_charge_plan_ids = [''] * len(iface._last_summary.charge_plan_entries)
+        iface._state.written_notorious_hunt_ids = [''] * len(iface._last_summary.notorious_hunt_entries)
+        iface._refresh_live_progress(force=True)
+        assert iface._progress_report.all_skipped
+        assert '暂未在 OneDragon 副本库收录' in iface.plan_progress_strip.detail_label.text()
+        assert not iface.plan_table.isColumnHidden(4)
+        skipped_cells = [
+            iface.plan_table.cellWidget(r, 4)
+            for r in range(iface.plan_table.rowCount())
+            if isinstance(iface.plan_table.cellWidget(r, 4), PlanProgressCell)
+        ]
+        assert skipped_cells and all(c._badge is not None and c._badge.text() == '已跳过' for c in skipped_cells)
+    finally:
+        win.close()
+        app.processEvents()
+
+
+def test_aggregate_plan_entries_refs_and_progress_sum_not_duplicated() -> None:
+    """回归：同聚合行的首个条目曾被重复计入 entry_refs，导致进度分子分母翻倍。"""
+    from types import SimpleNamespace
+
+    from cultivate_planner.bridge.plan_progress import build_plan_progress
+    from cultivate_planner.core.models import DungeonFarmEntry, PlanCalculationSummary
+    from cultivate_planner.ui.planner_interface import aggregate_plan_entries
+
+    def make_entry(card_num: str, plan_times: int) -> DungeonFarmEntry:
+        return DungeonFarmEntry(
+            target_plan='charge_plan',
+            category_name='实战模拟室',
+            mission_type_name='代理人技能',
+            mission_name='以太',
+            plan_times=plan_times,
+            card_num=card_num,
+            stamina_per_run=80,
+            total_stamina=80 * plan_times,
+            stage_key='agent:1',
+        )
+
+    summary = PlanCalculationSummary(
+        charge_plan_entries=[make_entry('4', 22), make_entry('2', 1)],
+        total_stamina=80 * 23,
+    )
+    rows = aggregate_plan_entries(summary)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.entry_refs == [('charge_plan', 0), ('charge_plan', 1)]
+    assert len(row.splits) == 2
+    assert row.total_runs == 23
+
+    live = [
+        SimpleNamespace(
+            plan_id='c1', run_times=13, plan_times=22, card_num='4',
+            category_name='实战模拟室', mission_type_name='代理人技能', mission_name='以太',
+        ),
+        SimpleNamespace(
+            plan_id='c2', run_times=0, plan_times=1, card_num='2',
+            category_name='实战模拟室', mission_type_name='代理人技能', mission_name='以太',
+        ),
+    ]
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=live),
+        managed_charge_ids=['c1', 'c2'],
+    )
+    assert report.sum_refs(row.entry_refs) == (13, 23, True)
+    assert report.executed_runs == 13
+    assert report.total_runs == 23
+    assert round(report.ratio * 100) == 57
+
+def test_header_has_official_guide_links(tmp_path: Path, monkeypatch) -> None:
+    """校验头部以紧凑下拉按钮提供国服 / 国际服官方养成页与脚本配置入口且不撑爆宿主 1140×760 默认宽度。"""
+    app, iface, _ = _build_headless_interface(tmp_path, monkeypatch)
+    try:
+        assert iface.official_guide_btn.text() == '养成页与脚本'
+        assert '国服' in iface.official_cn_action.text()
+        assert iface.official_cn_action.data() == (
+            'https://act.mihoyo.com/zzz/gt/character-builder-h/index.html'
+        )
+        assert '国际服' in iface.official_global_action.text()
+        assert iface.official_global_action.data() == (
+            'https://act.hoyolab.com/zzz/gt/character-builder-h/index.html'
+        )
+        assert '采集脚本' in iface.install_userscript_action.text()
+        assert iface.official_guide_btn.menu() is not None
+        assert iface.inventory_strip.minimumSizeHint().width() <= 960
+    finally:
+        iface.close()
+        app.processEvents()
+
+
+def test_userscript_guide_dialog_and_import_dialog_entry(tmp_path: Path, monkeypatch) -> None:
+    """校验三步采集脚本配置引导弹窗的按钮、复制安装链与导入弹窗入口。"""
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QApplication
+
+    from cultivate_planner.ui.snapshot_import_dialog import SnapshotImportDialog
+    from cultivate_planner.ui.userscript_guide_dialog import UserscriptGuideDialog
+
+    app, iface, _ = _build_headless_interface(tmp_path, monkeypatch)
+    opened_urls: list[str] = []
+    monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: (opened_urls.append(url.toString()), True)[1])
+
+    guide_dlg = UserscriptGuideDialog(parent=iface)
+    import_dlg = SnapshotImportDialog(parent=iface, on_open_guide=lambda: opened_urls.append('guide_called'))
+    try:
+        # 1) 三个步骤按钮均能正确指向对应官方/镜像地址
+        guide_dlg.scriptcat_btn.click()
+        guide_dlg.tampermonkey_btn.click()
+        guide_dlg.install_jsdelivr_btn.click()
+        guide_dlg.install_github_btn.click()
+        guide_dlg.open_cn_btn.click()
+        guide_dlg.open_global_btn.click()
+        assert opened_urls == [
+            const.SCRIPTCAT_HOME_URL,
+            const.TAMPERMONKEY_HOME_URL,
+            const.USERSCRIPT_JSDELIVR_URL,
+            const.USERSCRIPT_GITHUB_RAW_URL,
+            const.OFFICIAL_GUIDE_CN_URL,
+            const.OFFICIAL_GUIDE_GLOBAL_URL,
+        ]
+
+        # 2) 复制安装链接写入剪贴板并即时更新状态反馈
+        guide_dlg.copy_link_btn.click()
+        cb = QApplication.clipboard()
+        assert cb is not None and cb.text() == const.USERSCRIPT_JSDELIVR_URL
+        assert '已复制脚本安装链接' in guide_dlg.status_label.text()
+
+        # 3) 导入快照弹窗内提供「安装采集脚本」快捷按钮
+        assert import_dlg.guide_btn.text() == '安装采集脚本'
+        import_dlg.guide_btn.click()
+        assert opened_urls[-1] == 'guide_called'
+
+        # 4) 浏览器拉起失败时给出警告提示而非误报成功；支持主题热切换且隐藏取消按钮
+        monkeypatch.setattr(QDesktopServices, 'openUrl', lambda _url: False)
+        guide_dlg.scriptcat_btn.click()
+        assert '未能自动拉起默认浏览器' in guide_dlg.status_label.text()
+        assert guide_dlg.cancelButton.isHidden()
+
+        from qfluentwidgets import Theme, setTheme
+
+        setTheme(Theme.DARK)
+        guide_dlg.refresh_theme()
+        setTheme(Theme.LIGHT)
+        guide_dlg.refresh_theme()
+    finally:
+        guide_dlg.close()
+        import_dlg.close()
+        iface.close()
+        app.processEvents()

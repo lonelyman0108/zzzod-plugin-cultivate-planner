@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
 import sys
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,26 +23,34 @@ from ..core.models import CultivateTarget, GameRole, ServerRegion
 from ..core.snapshot import CultivateSnapshot
 
 _logger = logging.getLogger(__name__)
+_STATE_IO_LOCK = threading.RLock()
 
 
 def _atomic_write_text(path: Path, content: str, *, private: bool = False) -> Path:
     """安全落盘 UTF-8 文本：优先同目录临时文件原子替换，Windows 遇短暂占用时自动回退直接覆写。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
-    tmp.write_text(content, encoding='utf-8')
-    if private and sys.platform != 'win32':
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
     try:
-        tmp.replace(path)
-    except PermissionError:
-        path.write_text(content, encoding='utf-8')
+        tmp.write_text(content, encoding='utf-8')
+        if private and sys.platform != 'win32':
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+        try:
+            tmp.replace(path)
+        except PermissionError:
+            path.write_text(content, encoding='utf-8')
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except BaseException:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
+        raise
     return path
 
 
@@ -136,8 +146,11 @@ class InstancePlannerState:
     priority_avatar_ids: list[int] = field(default_factory=list)
     managed_charge_plan_ids: list[str] = field(default_factory=list)
     managed_notorious_hunt_ids: list[str] = field(default_factory=list)
+    written_charge_plan_ids: list[str] = field(default_factory=list)
+    written_notorious_hunt_ids: list[str] = field(default_factory=list)
     last_sync_at: str = ''
     last_written_snapshot_at: str = ''
+    last_written_plan_hash: str = ''
 
     def ensure_priority_order(self, avatar_ids: Iterable[int] | None = None) -> list[int]:
         """整理并补齐代理人培养顺位列表（去重、保留既有顺位，缺失角色追加至末尾）。"""
@@ -256,43 +269,74 @@ class PlannerStateStore:
         except OSError:
             return None
 
+    def snapshot_stamp(self, instance_idx: int) -> tuple[int, int] | None:
+        """返回快照文件的 `(mtime_ns, size)` 变更指纹（不存在时返回 `None`）。"""
+        path = self._snapshot_file(instance_idx)
+        try:
+            st = path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def state_mtime_ns(self, instance_idx: int) -> int | None:
+        path = self._state_file(instance_idx)
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def state_stamp(self, instance_idx: int) -> tuple[int, int, str] | None:
+        """返回状态文件的 `(mtime_ns, size, blake2b_8)` 变更指纹，规避 Windows 时间片同值与等长 UUID 替换漏检。"""
+        path = self._state_file(instance_idx)
+        with _STATE_IO_LOCK:
+            try:
+                st = path.stat()
+                digest = hashlib.blake2b(path.read_bytes(), digest_size=8).hexdigest()
+                return (st.st_mtime_ns, st.st_size, digest)
+            except OSError:
+                return None
+
     def load_snapshot_raw_text(self, instance_idx: int) -> str:
         path = self._snapshot_file(instance_idx)
-        if not path.exists():
-            return ''
-        try:
-            return path.read_text(encoding='utf-8-sig')
-        except OSError:
-            return ''
+        with _STATE_IO_LOCK:
+            if not path.exists():
+                return ''
+            try:
+                return path.read_text(encoding='utf-8-sig')
+            except OSError:
+                return ''
 
     def load_snapshot(self, instance_idx: int) -> CultivateSnapshot | None:
         self.last_snapshot_error = ''
         path = self._snapshot_file(instance_idx)
-        if not path.exists():
-            return None
-        try:
-            return CultivateSnapshot.from_json_text(path.read_text(encoding='utf-8-sig'))
-        except (OSError, ValueError, TypeError) as exc:
-            self.last_snapshot_error = f'读取上次导入的快照文件（{path.name}）失败：{exc}'
-            _logger.warning('%s', self.last_snapshot_error)
-            return None
+        with _STATE_IO_LOCK:
+            if not path.exists():
+                return None
+            try:
+                return CultivateSnapshot.from_json_text(path.read_text(encoding='utf-8-sig'))
+            except (OSError, ValueError, TypeError) as exc:
+                self.last_snapshot_error = f'读取上次导入的快照文件（{path.name}）失败：{exc}'
+                _logger.warning('%s', self.last_snapshot_error)
+                return None
 
     def save_snapshot(self, instance_idx: int, snapshot: CultivateSnapshot) -> Path:
         path = self._snapshot_file(instance_idx)
         content = json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2)
-        return _atomic_write_text(path, content, private=False)
+        with _STATE_IO_LOCK:
+            return _atomic_write_text(path, content, private=False)
 
     def load(self, instance_idx: int) -> InstancePlannerState:
         self.last_state_error = ''
         path = self._state_file(instance_idx)
-        if not path.exists():
-            return InstancePlannerState()
-        try:
-            raw = json.loads(path.read_text(encoding='utf-8-sig'))
-        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-            self.last_state_error = f'读取插件状态文件（{path.name}）失败：{exc}'
-            _logger.warning('%s', self.last_state_error)
-            return InstancePlannerState()
+        with _STATE_IO_LOCK:
+            if not path.exists():
+                return InstancePlannerState()
+            try:
+                raw = json.loads(path.read_text(encoding='utf-8-sig'))
+            except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                self.last_state_error = f'读取插件状态文件（{path.name}）失败：{exc}'
+                _logger.warning('%s', self.last_state_error)
+                return InstancePlannerState()
 
         targets = [
             CultivateTarget.from_dict(item)
@@ -322,8 +366,11 @@ class PlannerStateStore:
             priority_avatar_ids=raw_priority_ids,
             managed_charge_plan_ids=[str(x) for x in raw.get('managed_charge_plan_ids') or []],
             managed_notorious_hunt_ids=[str(x) for x in raw.get('managed_notorious_hunt_ids') or []],
+            written_charge_plan_ids=[str(x) for x in raw.get('written_charge_plan_ids') or []],
+            written_notorious_hunt_ids=[str(x) for x in raw.get('written_notorious_hunt_ids') or []],
             last_sync_at=str(raw.get('last_sync_at') or ''),
             last_written_snapshot_at=str(raw.get('last_written_snapshot_at') or ''),
+            last_written_plan_hash=str(raw.get('last_written_plan_hash') or ''),
         )
 
     def save(self, instance_idx: int, state: InstancePlannerState) -> Path:
@@ -340,8 +387,12 @@ class PlannerStateStore:
             'priority_avatar_ids': [int(aid) for aid in state.priority_avatar_ids],
             'managed_charge_plan_ids': list(state.managed_charge_plan_ids),
             'managed_notorious_hunt_ids': list(state.managed_notorious_hunt_ids),
+            'written_charge_plan_ids': list(state.written_charge_plan_ids),
+            'written_notorious_hunt_ids': list(state.written_notorious_hunt_ids),
             'last_sync_at': state.last_sync_at,
             'last_written_snapshot_at': state.last_written_snapshot_at,
+            'last_written_plan_hash': state.last_written_plan_hash,
         }
         content = json.dumps(payload, ensure_ascii=False, indent=2)
-        return _atomic_write_text(path, content, private=True)
+        with _STATE_IO_LOCK:
+            return _atomic_write_text(path, content, private=True)
