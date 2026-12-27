@@ -271,19 +271,34 @@ def main() -> int:
         iface._on_write_plans_clicked()
         charge_cfg = ctx.run_context.get_config(app_id='charge_plan')
         hunt_cfg = ctx.run_context.get_config(app_id='notorious_hunt')
+        charge_by_id = {
+            str(getattr(item, 'plan_id', '') or ''): item
+            for item in getattr(charge_cfg, 'plan_list', []) or []
+        }
+        hunt_by_id = {
+            str(getattr(item, 'plan_id', '') or ''): item
+            for item in getattr(hunt_cfg, 'plan_list', []) or []
+        }
+        written_charge = iface._state.written_charge_plan_ids
+        written_hunt = iface._state.written_notorious_hunt_ids
         agg_rows = aggregate_plan_entries(iface._last_summary) if iface._last_summary is not None else []
         charge_rows = [r for r in agg_rows if r.target_plan == 'charge_plan']
         for charge_idx, row in enumerate(charge_rows):
             for target_plan, entry_idx in row.entry_refs:
-                if target_plan != 'charge_plan' or entry_idx >= len(charge_cfg.plan_list):
+                if target_plan != 'charge_plan' or entry_idx >= len(written_charge):
                     continue
-                item = charge_cfg.plan_list[entry_idx]
+                item = charge_by_id.get(written_charge[entry_idx])
+                if item is None:
+                    continue
                 if charge_idx == 0:
                     item.run_times = item.plan_times
                 elif charge_idx <= 2 and item.plan_times > 1:
                     item.run_times = max(1, item.plan_times // 2)
-        if hunt_cfg.plan_list and hunt_cfg.plan_list[0].plan_times > 1:
-            hunt_cfg.plan_list[0].run_times = 1
+        for pid in written_hunt:
+            hunt_item = hunt_by_id.get(pid)
+            if hunt_item is not None and hunt_item.plan_times > 1:
+                hunt_item.run_times = 1
+                break
         iface._refresh_live_progress(force=True)
 
     win.show()

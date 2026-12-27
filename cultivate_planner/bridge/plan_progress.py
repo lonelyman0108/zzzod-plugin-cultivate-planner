@@ -28,6 +28,7 @@ class EntryProgress:
     skipped: bool = False
     stamina_per_run: int = 0
     live_stamina_per_run: int = 0
+    raw_run_times: int = 0
     category_name: str = ''
     mission_type_name: str = ''
     stage_key: str = ''
@@ -98,6 +99,7 @@ def _make_entry_progress(
         skipped=skipped,
         stamina_per_run=stamina_per_run,
         live_stamina_per_run=_resolve_live_stamina_per_run(entry, live_item if matched else None),
+        raw_run_times=run_times,
         category_name=_normalize_category(entry),
         mission_type_name=str(getattr(entry, 'mission_type_name', '') or ''),
         stage_key=str(getattr(entry, 'stage_key', '') or ''),
@@ -122,7 +124,8 @@ def _match_entries_by_written_ids(
             result.append(_make_entry_progress(entry, None, matched=False, plan_id='', skipped=True))
             continue
         live_item = live_by_id.get(pid_str)
-        if live_item is None:
+        # 宿主原地修改某条目的副本分类/关卡时保留原 plan_id，需核验目标副本未改配
+        if live_item is None or _signature(live_item, mode='relaxed') != _signature(entry, mode='relaxed'):
             result.append(_make_entry_progress(entry, None, matched=False, plan_id=pid_str, skipped=False))
             continue
         result.append(_make_entry_progress(entry, live_item, matched=True, plan_id=pid_str, skipped=False))
@@ -233,20 +236,25 @@ class PlanProgressReport:
     total_stamina: int = 0
     executed_stamina: int = 0
     tracked_stamina: int = 0
+    computed_remaining_stamina: int | None = None
+
+    def _run_counts(self) -> tuple[int, int]:
+        return _aggregate_run_counts(self.charge, self.hunt, matched_only=self.is_tracked)
 
     @property
     def total_runs(self) -> int:
-        _, planned = _aggregate_run_counts(self.charge, self.hunt, matched_only=self.is_tracked)
+        _, planned = self._run_counts()
         return planned
 
     @property
     def executed_runs(self) -> int:
-        executed, _ = _aggregate_run_counts(self.charge, self.hunt, matched_only=self.is_tracked)
+        executed, _ = self._run_counts()
         return executed
 
     @property
     def remaining_runs(self) -> int:
-        return max(0, self.total_runs - self.executed_runs)
+        executed, planned = self._run_counts()
+        return max(0, planned - executed)
 
     @property
     def effective_total_stamina(self) -> int:
@@ -254,6 +262,8 @@ class PlanProgressReport:
 
     @property
     def remaining_stamina(self) -> int:
+        if self.is_tracked and self.computed_remaining_stamina is not None:
+            return max(0, self.computed_remaining_stamina)
         return max(0, self.effective_total_stamina - self.executed_stamina)
 
     @property
@@ -266,9 +276,18 @@ class PlanProgressReport:
 
     @property
     def missing_entries(self) -> int:
-        if not self.is_tracked:
-            return 0
-        return sum(1 for p in (*self.charge, *self.hunt) if (not p.matched and not p.skipped))
+        if self.is_tracked:
+            return sum(1 for p in (*self.charge, *self.hunt) if (not p.matched and not p.skipped))
+        # 即使全部已写条目都被删除或改配，只要仍保留写入时的 plan_id 即视为已移除
+        return sum(
+            1
+            for p in (*self.charge, *self.hunt)
+            if (not p.matched and not p.skipped and bool(p.plan_id))
+        )
+
+    @property
+    def all_skipped(self) -> bool:
+        return self.total_entries > 0 and self.skipped_entries == self.total_entries
 
     @property
     def total_entries(self) -> int:
@@ -280,10 +299,10 @@ class PlanProgressReport:
 
     @property
     def ratio(self) -> float:
-        total = self.total_runs
+        executed, total = self._run_counts()
         if total <= 0:
             return 0.0
-        return min(1.0, max(0.0, self.executed_runs / total))
+        return min(1.0, max(0.0, executed / total))
 
     def entry_progress(self, target_plan: str, index: int) -> EntryProgress:
         items = self.charge if target_plan == 'charge_plan' else self.hunt
@@ -306,16 +325,84 @@ class PlanProgressReport:
         executed, planned = _aggregate_run_counts(c_list, h_list, matched_only=tracked)
         return executed, planned, tracked
 
+    def resolve_row_progress(
+        self,
+        refs: list[tuple[str, int]],
+        *,
+        target_plan: str,
+        category_name: str = '',
+        mission_type_name: str = '',
+        stage_key: str = '',
+    ) -> tuple[int, int, bool, str]:
+        """解析表格聚合行的展示进度 `(已执行, 计划, 是否已追踪, 自定义 tooltip)`。
+
+        对同一首领同阶段的「恶名狩猎」与「深度追猎」双队列自动联动折算，确保明细行与总览条口径一致：
+        - 恶名狩猎行计入同首领深度追猎已完成场次（`min(总需, 免费已刷 + 追猎已刷)`）；
+        - 深度追猎行在免费恶名狩猎超额覆盖部分/全部追猎场次时同步折算剩余需求。
+        """
+        executed, planned, tracked = self.sum_refs(refs)
+        if not tracked or planned <= 0:
+            return executed, planned, tracked, ''
+
+        if target_plan == 'notorious_hunt':
+            deep_matched = [
+                p
+                for p in self.charge
+                if p.matched
+                and p.category_name == '恶名狩猎'
+                and p.stage_key == stage_key
+                and p.mission_type_name == mission_type_name
+            ]
+            deep_exec = sum(p.executed_runs for p in deep_matched)
+            if deep_exec > 0:
+                eff_exec = min(planned, executed + deep_exec)
+                if eff_exec >= planned:
+                    tip = f'已完成全部 {planned} 场（恶名狩猎 {executed} 场 + 深度追猎 {deep_exec} 场）'
+                else:
+                    tip = (
+                        f'已执行 {eff_exec}/{planned} 场（恶名狩猎 {executed} 场 + 深度追猎 {deep_exec} 场），'
+                        f'剩余 {planned - eff_exec} 场'
+                    )
+                return eff_exec, planned, True, tip
+            return executed, planned, True, ''
+
+        if target_plan == 'charge_plan' and category_name == '恶名狩猎':
+            hunt_matched = [
+                p
+                for p in self.hunt
+                if p.matched and p.stage_key == stage_key and p.mission_type_name == mission_type_name
+            ]
+            if hunt_matched:
+                hunt_planned = sum(p.planned_runs for p in hunt_matched)
+                hunt_exec = sum(p.executed_runs for p in hunt_matched)
+                free_quota = max(0, hunt_planned - planned)
+                surplus_free = max(0, hunt_exec - free_quota)
+                if surplus_free > 0:
+                    eff_exec = min(planned, executed + surplus_free)
+                    if eff_exec >= planned:
+                        tip = (
+                            f'恶名狩猎已免费完成 {hunt_exec}/{hunt_planned} 场，'
+                            f'无需继续消耗深度追猎体力（深度追猎实际 {executed}/{planned} 场）'
+                        )
+                    else:
+                        tip = (
+                            f'深度追猎实际 {executed}/{planned} 场'
+                            f'（免费恶名狩猎额外覆盖 {surplus_free} 场，剩余需追猎 {planned - eff_exec} 场）'
+                        )
+                    return eff_exec, planned, True, tip
+        return executed, planned, True, ''
+
     def refs_all_skipped(self, refs: list[tuple[str, int]]) -> bool:
         progs = [self.entry_progress(tp, idx) for tp, idx in refs]
         return bool(progs) and all(p.skipped for p in progs)
 
-    def signature(self) -> tuple[tuple[bool, bool, int, int, int], ...]:
+    def signature(self) -> tuple[Any, ...]:
         """用于判断刷新时进度是否发生变化的轻量签名。"""
-        return tuple(
-            (p.matched, p.skipped, p.executed_runs, p.planned_runs, p.live_stamina_per_run)
+        entries_sig = tuple(
+            (p.matched, p.skipped, p.executed_runs, p.raw_run_times, p.planned_runs, p.live_stamina_per_run)
             for p in (*self.charge, *self.hunt)
         )
+        return (entries_sig, self.remaining_stamina)
 
 
 def compute_plan_fingerprint(summary: Any) -> str:
@@ -362,6 +449,9 @@ def build_plan_progress(
     total_stamina = max(0, int(getattr(summary, 'total_stamina', 0) or 0))
     tracked_stamina = 0
     executed_stamina = 0
+    regular_remaining_stamina = 0
+    deep_remaining_by_boss: dict[tuple[str, str], list[tuple[EntryProgress, int, int]]] = {}
+
     for entry, prog in zip(charge_entries, charge):
         entry_total = max(
             0,
@@ -371,10 +461,41 @@ def build_plan_progress(
         if prog.matched:
             tracked_stamina += entry_total
             per_run = prog.live_stamina_per_run or prog.stamina_per_run
-            executed_stamina += min(entry_total, prog.executed_runs * per_run)
+            # 降卡增次（如 4 卡×3 改 2 卡×6 并刷满 6/6）按未截断 raw_run_times 计算已耗电量，上限不超过原计划电量
+            entry_exec_stamina = min(entry_total, prog.raw_run_times * per_run)
+            executed_stamina += entry_exec_stamina
+            entry_rem_stamina = max(0, entry_total - entry_exec_stamina)
+            if prog.category_name == '恶名狩猎':
+                key = (prog.stage_key, prog.mission_type_name)
+                deep_remaining_by_boss.setdefault(key, []).append((prog, entry_rem_stamina, per_run))
+            else:
+                regular_remaining_stamina += entry_rem_stamina
+
+    # 若免费恶名狩猎已跨周覆盖部分或全部首领缺口，同步扣减同首领深度追猎的剩余电量
+    hunt_by_boss: dict[tuple[str, str], list[EntryProgress]] = {}
+    for prog in hunt:
+        if prog.matched:
+            key = (prog.stage_key, prog.mission_type_name)
+            hunt_by_boss.setdefault(key, []).append(prog)
+
+    deep_remaining_stamina = 0
+    for key, items in deep_remaining_by_boss.items():
+        raw_rem = sum(rem for _, rem, _ in items)
+        deep_progs = [p for p, _, _ in items]
+        hunt_progs = hunt_by_boss.get(key, [])
+        deep_planned = sum(p.planned_runs for p in deep_progs)
+        deep_exec = sum(p.executed_runs for p in deep_progs)
+        hunt_planned = sum(p.planned_runs for p in hunt_progs)
+        hunt_exec = sum(p.executed_runs for p in hunt_progs)
+        combined_planned = max(hunt_planned, deep_planned)
+        combined_exec = min(combined_planned, hunt_exec + deep_exec) if combined_planned > 0 else 0
+        combined_rem_runs = max(0, combined_planned - combined_exec)
+        unit_cost = next((cost for _, _, cost in items if cost > 0), 60)
+        deep_remaining_stamina += min(raw_rem, combined_rem_runs * unit_cost)
 
     cap_stamina = tracked_stamina if tracked_stamina > 0 else total_stamina
     executed_stamina = min(executed_stamina, cap_stamina)
+    computed_remaining_stamina = regular_remaining_stamina + deep_remaining_stamina
 
     return PlanProgressReport(
         charge=charge,
@@ -382,4 +503,5 @@ def build_plan_progress(
         total_stamina=total_stamina,
         executed_stamina=executed_stamina,
         tracked_stamina=tracked_stamina,
+        computed_remaining_stamina=computed_remaining_stamina,
     )

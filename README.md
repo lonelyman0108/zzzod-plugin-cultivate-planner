@@ -49,10 +49,10 @@
 
 1. 在浏览器安装 **[ScriptCat（脚本猫）](https://docs.scriptcat.org/)** 或 **Tampermonkey** 扩展。
 2. 打开以下链接安装脚本（脚本已内置 `@updateURL` 与 `@downloadURL`，后续版本更新时脚本管理器会自动检测）：
-   - **GitHub Raw 直链（推荐）**：  
-     [安装 zzz-onedragon-cultivate-exporter.user.js](https://raw.githubusercontent.com/lonelyman0108/zzzod-plugin-cultivate-planner/main/userscript/zzz-onedragon-cultivate-exporter.user.js)
-   - **jsDelivr CDN 备用链**：  
-     [备用安装链接（jsDelivr）](https://cdn.jsdelivr.net/gh/lonelyman0108/zzzod-plugin-cultivate-planner@main/userscript/zzz-onedragon-cultivate-exporter.user.js)
+   - **jsDelivr CDN 镜像（国内推荐）**：  
+     [安装 zzz-onedragon-cultivate-exporter.user.js（jsDelivr）](https://cdn.jsdelivr.net/gh/lonelyman0108/zzzod-plugin-cultivate-planner@main/userscript/zzz-onedragon-cultivate-exporter.user.js)
+   - **GitHub Raw 直链（备用）**：  
+     [备用安装链接（GitHub Raw）](https://raw.githubusercontent.com/lonelyman0108/zzzod-plugin-cultivate-planner/main/userscript/zzz-onedragon-cultivate-exporter.user.js)
 
 > 若浏览器直接以纯文本方式打开链接而未唤起安装界面，请确认已启用脚本管理器扩展，或在扩展管理页选择「从链接导入」并粘贴上方任意一条 `.user.js` 链接。
 

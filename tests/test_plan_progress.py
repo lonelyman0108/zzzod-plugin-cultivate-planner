@@ -374,3 +374,156 @@ def test_skipped_and_removed_entries_do_not_block_completion() -> None:
     assert report.executed_runs == 2
     assert report.ratio == 1.0
     assert report.remaining_stamina == 0
+
+
+def test_inplace_dungeon_retarget_with_same_plan_id_is_not_counted() -> None:
+    """回归：用户在 OneDragon 原地修改托管项副本分类/关卡时保留原 plan_id，不得把改刷副本计入进度。"""
+    entry = _entry(
+        category_name='实战模拟室',
+        mission_type_name='基础材料',
+        mission_name='赏金专项',
+        plan_times=4,
+        card_num='4',
+        stamina_per_run=80,
+    )
+    summary = PlanCalculationSummary(charge_plan_entries=[entry], total_stamina=320)
+    # 宿主原地改成刷驱动盘，plan_id 不变但 category/mission 已改
+    live_altered = [
+        _live(
+            plan_id='c-ret',
+            run_times=4,
+            plan_times=4,
+            category_name='区域巡防',
+            mission_type_name='怪兽二重奏',
+            mission_name=None,
+            card_num='默认数量',
+        )
+    ]
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=live_altered),
+        written_charge_ids=['c-ret'],
+    )
+    assert not report.is_tracked
+    assert not report.charge[0].matched
+    assert report.missing_entries == 1
+    assert report.executed_runs == 0
+
+
+def test_lower_cards_higher_runs_stamina_uses_raw_run_times() -> None:
+    """回归：4卡×3场（240 电量）改为 2卡×6场并刷满 6/6 时，已耗电量应为 240 而非被截断为 120。"""
+    entry = _entry(plan_times=3, card_num='4', stamina_per_run=80)
+    summary = PlanCalculationSummary(charge_plan_entries=[entry], total_stamina=240)
+    live = [_live(plan_id='c1', run_times=6, plan_times=6, card_num='2')]
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=live),
+        written_charge_ids=['c1'],
+    )
+    assert report.charge[0].executed_runs == 3
+    assert report.charge[0].raw_run_times == 6
+    assert report.executed_stamina == 240
+    assert report.remaining_stamina == 0
+
+
+def test_deep_pursuit_row_sync_and_free_hunt_stamina_deduction() -> None:
+    """回归：恶名狩猎与深度追猎双队列在明细行与剩余电量上保持完全一致。"""
+    deep_entry = _entry(
+        target_plan='charge_plan',
+        category_name='恶名狩猎',
+        mission_type_name='秽息司祭',
+        mission_name=None,
+        plan_times=4,
+        card_num='默认数量',
+        stamina_per_run=60,
+        stage_key='agent:1',
+    )
+    hunt_entry = _entry(
+        target_plan='notorious_hunt',
+        category_name='恶名狩猎',
+        mission_type_name='秽息司祭',
+        mission_name=None,
+        plan_times=7,
+        card_num='默认数量',
+        stamina_per_run=0,
+        stage_key='agent:1',
+    )
+    summary = PlanCalculationSummary(
+        charge_plan_entries=[deep_entry],
+        notorious_hunt_entries=[hunt_entry],
+        total_stamina=240,
+    )
+
+    # 场景 A：免费 3/7 + 追猎 4/4 → 恶名狩猎行应联动显示 7/7 (100%)
+    rep_a = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(
+            plan_list=[_live(plan_id='dp1', run_times=4, plan_times=4, category_name='恶名狩猎', mission_type_name='秽息司祭', mission_name=None, card_num='默认数量')]
+        ),
+        hunt_config=SimpleNamespace(
+            plan_list=[_live(plan_id='nh1', run_times=3, plan_times=7, category_name='恶名狩猎', mission_type_name='秽息司祭', mission_name=None, card_num='默认数量')]
+        ),
+        written_charge_ids=['dp1'],
+        written_hunt_ids=['nh1'],
+    )
+    hunt_ex, hunt_pl, hunt_tr, hunt_tip = rep_a.resolve_row_progress(
+        [('notorious_hunt', 0)],
+        target_plan='notorious_hunt',
+        category_name='恶名狩猎',
+        mission_type_name='秽息司祭',
+        stage_key='agent:1',
+    )
+    assert (hunt_ex, hunt_pl, hunt_tr) == (7, 7, True)
+    assert '深度追猎 4 场' in hunt_tip
+    assert rep_a.remaining_stamina == 0
+
+    # 场景 B：跨周免费刷满 7/7，深度追猎 0/4 → 剩余电量归零，且深度追猎行联动显示无需继续追猎
+    rep_b = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(
+            plan_list=[_live(plan_id='dp1', run_times=0, plan_times=4, category_name='恶名狩猎', mission_type_name='秽息司祭', mission_name=None, card_num='默认数量')]
+        ),
+        hunt_config=SimpleNamespace(
+            plan_list=[_live(plan_id='nh1', run_times=7, plan_times=7, category_name='恶名狩猎', mission_type_name='秽息司祭', mission_name=None, card_num='默认数量')]
+        ),
+        written_charge_ids=['dp1'],
+        written_hunt_ids=['nh1'],
+    )
+    assert rep_b.total_runs == 7
+    assert rep_b.executed_runs == 7
+    assert rep_b.remaining_stamina == 0
+    deep_ex, deep_pl, deep_tr, deep_tip = rep_b.resolve_row_progress(
+        [('charge_plan', 0)],
+        target_plan='charge_plan',
+        category_name='恶名狩猎',
+        mission_type_name='秽息司祭',
+        stage_key='agent:1',
+    )
+    assert (deep_ex, deep_pl, deep_tr) == (4, 4, True)
+    assert '无需继续消耗深度追猎体力' in deep_tip
+
+
+def test_all_skipped_and_all_removed_reports_are_distinguished() -> None:
+    """回归：全部条目被跳过与全部已写条目被手动移除均可被精确区分，不混淆。"""
+    entries = [_entry(plan_times=2, mission_name='未收录A'), _entry(plan_times=3, mission_name='未收录B')]
+    summary = PlanCalculationSummary(charge_plan_entries=entries, total_stamina=400)
+
+    rep_skipped = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=[]),
+        written_charge_ids=['', ''],
+    )
+    assert not rep_skipped.is_tracked
+    assert rep_skipped.all_skipped
+    assert rep_skipped.skipped_entries == 2
+    assert rep_skipped.missing_entries == 0
+
+    rep_removed = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=[]),
+        written_charge_ids=['id-1', 'id-2'],
+    )
+    assert not rep_removed.is_tracked
+    assert not rep_removed.all_skipped
+    assert rep_removed.skipped_entries == 0
+    assert rep_removed.missing_entries == 2

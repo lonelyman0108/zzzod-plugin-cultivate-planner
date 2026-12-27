@@ -97,7 +97,11 @@ class SnapshotImportDialog(MessageBoxBase):
             return
         from .userscript_guide_dialog import UserscriptGuideDialog
 
-        UserscriptGuideDialog(parent=self.window()).exec()
+        dlg = UserscriptGuideDialog(parent=self.window())
+        try:
+            dlg.exec()
+        finally:
+            dlg.deleteLater()
 
     def _on_paste_clipboard(self) -> None:
         cb = QApplication.clipboard()

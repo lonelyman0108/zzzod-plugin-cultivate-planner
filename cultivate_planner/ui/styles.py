@@ -652,40 +652,82 @@ class ShortfallCellWidget(QWidget):
             self.refresh_theme()
             return
 
+        max_row_width = 264
+        pal = get_palette()
+
+        def _make_note(unit_text: str) -> QLabel:
+            lbl = QLabel(unit_text, self)
+            lbl.setStyleSheet(
+                f'color: {pal.text_muted}; font-size: 11.5px; background: transparent; border: none;'
+            )
+            self._note_labels.append(lbl)
+            return lbl
+
         if len(items) == 1:
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(8)
             pill = ShortfallPill(items[0], category_name=category_name, parent=self)
             self._pills.append(pill)
-            row.addWidget(pill)
             if items[0].unit:
-                note = QLabel(items[0].unit, self)
-                self._note_labels.append(note)
-                row.addWidget(note)
-            row.addStretch(1)
-            outer.addLayout(row)
-            self._row_count = 1
+                note = _make_note(items[0].unit)
+                if pill.sizeHint().width() + 8 + note.sizeHint().width() <= max_row_width:
+                    row = QHBoxLayout()
+                    row.setContentsMargins(0, 0, 0, 0)
+                    row.setSpacing(8)
+                    row.addWidget(pill)
+                    row.addWidget(note)
+                    row.addStretch(1)
+                    outer.addLayout(row)
+                    self._row_count = 1
+                else:
+                    row1 = QHBoxLayout()
+                    row1.setContentsMargins(0, 0, 0, 0)
+                    row1.setSpacing(6)
+                    row1.addWidget(pill)
+                    row1.addStretch(1)
+                    outer.addLayout(row1)
+                    note.setWordWrap(True)
+                    outer.addWidget(note)
+                    self._row_count = 2
+            else:
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(8)
+                row.addWidget(pill)
+                row.addStretch(1)
+                outer.addLayout(row)
+                self._row_count = 1
         else:
-            # 较长名称对（如 7 字音擎组件并排）自动降为每行 1 个，确保默认窗口下零截断
-            has_long_pair = any(
-                len(items[i].name) + len(items[i + 1].name) >= 13
-                for i in range(0, len(items) - 1, 2)
-            )
-            per_row = 1 if has_long_pair else 2
-            chunks = [items[i : i + per_row] for i in range(0, len(items), per_row)]
-            self._row_count = len(chunks)
-            for chunk in chunks:
+            # 按实测控件宽度贪心折行（每行最多 2 枚，总宽受控于默认窗口列宽，兼顾 6/7 字芯片与 Windows 滚动条）
+            entries: list[tuple[ShortfallPill, QLabel | None, int]] = []
+            for it in items:
+                pill = ShortfallPill(it, category_name=category_name, parent=self)
+                self._pills.append(pill)
+                note = _make_note(it.unit) if it.unit else None
+                entry_w = pill.sizeHint().width() + (6 + note.sizeHint().width() if note is not None else 0)
+                entries.append((pill, note, entry_w))
+
+            packed_rows: list[list[tuple[ShortfallPill, QLabel | None, int]]] = []
+            cur_row: list[tuple[ShortfallPill, QLabel | None, int]] = []
+            cur_w = 0
+            for entry in entries:
+                entry_w = entry[2]
+                if cur_row and (len(cur_row) >= 2 or cur_w + 6 + entry_w > max_row_width):
+                    packed_rows.append(cur_row)
+                    cur_row = [entry]
+                    cur_w = entry_w
+                else:
+                    cur_w = entry_w if not cur_row else cur_w + 6 + entry_w
+                    cur_row.append(entry)
+            if cur_row:
+                packed_rows.append(cur_row)
+
+            self._row_count = len(packed_rows)
+            for chunk in packed_rows:
                 row = QHBoxLayout()
                 row.setContentsMargins(0, 0, 0, 0)
                 row.setSpacing(6)
-                for it in chunk:
-                    pill = ShortfallPill(it, category_name=category_name, parent=self)
-                    self._pills.append(pill)
+                for pill, note, _w in chunk:
                     row.addWidget(pill)
-                    if it.unit:
-                        note = QLabel(it.unit, self)
-                        self._note_labels.append(note)
+                    if note is not None:
                         row.addWidget(note)
                 row.addStretch(1)
                 outer.addLayout(row)
@@ -1501,6 +1543,7 @@ class PlanProgressCell(QWidget):
         tracked: bool,
         skipped: bool = False,
         missing: bool = False,
+        tooltip_override: str = '',
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -1556,6 +1599,8 @@ class PlanProgressCell(QWidget):
             pct_text = f'{max(1, min(99, round(ratio * 100)))}%'
             tooltip = f'已执行 {self._executed} 场，计划 {self._planned} 场，剩余 {self._planned - self._executed} 场'
 
+        if tooltip_override:
+            tooltip = tooltip_override
         self._ratio = ratio
         self.setToolTip(tooltip)
 
@@ -1581,6 +1626,7 @@ class PlanProgressCell(QWidget):
         self._bar.setRange(0, 1000)
         self._bar.setValue(round(ratio * 1000))
         self._bar.setTextVisible(False)
+        self._bar.setMinimumWidth(0)
         self._bar.setFixedHeight(4)
         self._bar.setToolTip(tooltip)
         lay.addWidget(self._bar)
@@ -1591,12 +1637,10 @@ class PlanProgressCell(QWidget):
             self._badge.refresh_theme()
             return
         pal = get_palette()
-        tone = {'untracked': 'muted', 'pending': 'muted', 'running': 'blue', 'done': 'green'}.get(
-            self._status, 'muted'
-        )
+        tone = {'pending': 'muted', 'running': 'blue', 'done': 'green'}.get(self._status, 'muted')
         spec = pal.tones.get(tone, pal.tones['muted'])
-        text_color = pal.text_muted if self._status in ('untracked', 'pending') else spec.text
-        weight = '500' if self._status in ('untracked', 'pending') else '600'
+        text_color = pal.text_muted if self._status == 'pending' else spec.text
+        weight = '500' if self._status == 'pending' else '600'
         track_bg = 'rgba(255, 255, 255, 0.12)' if pal.is_dark else 'rgba(15, 23, 42, 0.09)'
         if self._main_lbl is not None:
             self._main_lbl.setStyleSheet(
@@ -1640,9 +1684,6 @@ class PlanStageHeaderWidget(QFrame):
         super().__init__(parent)
         self.setObjectName('plannerStageHeader')
         self._accent_tone = accent_tone
-        self._lead_tone = lead_tone
-        self._status_tone = status_tone
-        self._progress_tone = progress_tone
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
