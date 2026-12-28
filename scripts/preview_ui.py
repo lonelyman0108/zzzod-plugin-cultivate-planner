@@ -201,9 +201,9 @@ def main() -> int:
     )
     parser.add_argument(
         '--schedule',
-        choices=('aggregate', 'sequential'),
+        choices=('aggregate', 'sequential', 'phase'),
         default='aggregate',
-        help='排程策略（aggregate=合并总算 / sequential=按代理人顺位）',
+        help='排程策略（aggregate=合并总算 / sequential=按代理人顺位 / phase=按养成阶段）',
     )
     parser.add_argument(
         '--simulate-progress',
@@ -258,11 +258,12 @@ def main() -> int:
             iface._state.priority_avatar_ids.clear()
         iface.import_snapshot(build_demo_snapshot())
 
-    target_sched = (
-        PlanScheduleMode.SEQUENTIAL_AGENT.value
-        if args.schedule == 'sequential'
-        else PlanScheduleMode.AGGREGATE.value
-    )
+    if args.schedule == 'sequential':
+        target_sched = PlanScheduleMode.SEQUENTIAL_AGENT.value
+    elif args.schedule == 'phase':
+        target_sched = PlanScheduleMode.PHASE.value
+    else:
+        target_sched = PlanScheduleMode.AGGREGATE.value
     iface._set_combo_by_data(iface.schedule_mode_quick_combo, target_sched)
 
     if args.simulate_progress:
