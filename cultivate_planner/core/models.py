@@ -87,6 +87,45 @@ class PlanScheduleMode(str, Enum):
 
     AGGREGATE = 'aggregate'                # 合并总算：汇总全部需求后按副本优先级排程
     SEQUENTIAL_AGENT = 'sequential_agent'  # 按代理人顺位逐个完成
+    PHASE = 'agent_phase'                  # 按养成阶段：全体角色等级与突破 → 技能与核心 → 音擎
+
+
+class PhaseOrder(str, Enum):
+    """阶段模式下的阶段先后顺序（角色等级与突破 / 技能与核心 / 音擎任意排列，共 6 种）。"""
+
+    AVATAR_SKILL_WEAPON = 'avatar_skill_weapon'  # 角色等级与突破 → 技能与核心 → 音擎
+    AVATAR_WEAPON_SKILL = 'avatar_weapon_skill'  # 角色等级与突破 → 音擎 → 技能与核心
+    SKILL_AVATAR_WEAPON = 'skill_avatar_weapon'  # 技能与核心 → 角色等级与突破 → 音擎
+    SKILL_WEAPON_AVATAR = 'skill_weapon_avatar'  # 技能与核心 → 音擎 → 角色等级与突破
+    WEAPON_AVATAR_SKILL = 'weapon_avatar_skill'  # 音擎 → 角色等级与突破 → 技能与核心
+    WEAPON_SKILL_AVATAR = 'weapon_skill_avatar'  # 音擎 → 技能与核心 → 角色等级与突破
+
+
+class PhaseDennyPriority(str, Enum):
+    """阶段模式下丁尼（来源字段）的排布方式。"""
+
+    FOLLOW_PHASE = 'follow_phase'                # 跟随阶段：丁尼在所属阶段末尾补足并结转
+    DENNY_GLOBAL_LAST = 'denny_global_last'      # 仅丁尼全局沉底：全部阶段结束后统一扣库排本
+
+
+PHASE_AVATAR_KEY = 'phase:avatar'
+PHASE_SKILL_KEY = 'phase:skill'
+PHASE_WEAPON_KEY = 'phase:weapon'
+
+PHASE_LABELS: dict[str, str] = {
+    PHASE_AVATAR_KEY: '角色等级与突破',
+    PHASE_SKILL_KEY: '技能与核心',
+    PHASE_WEAPON_KEY: '音擎',
+}
+
+PHASE_BY_ORDER: dict[PhaseOrder, tuple[str, str, str]] = {
+    PhaseOrder.AVATAR_SKILL_WEAPON: (PHASE_AVATAR_KEY, PHASE_SKILL_KEY, PHASE_WEAPON_KEY),
+    PhaseOrder.AVATAR_WEAPON_SKILL: (PHASE_AVATAR_KEY, PHASE_WEAPON_KEY, PHASE_SKILL_KEY),
+    PhaseOrder.SKILL_AVATAR_WEAPON: (PHASE_SKILL_KEY, PHASE_AVATAR_KEY, PHASE_WEAPON_KEY),
+    PhaseOrder.SKILL_WEAPON_AVATAR: (PHASE_SKILL_KEY, PHASE_WEAPON_KEY, PHASE_AVATAR_KEY),
+    PhaseOrder.WEAPON_AVATAR_SKILL: (PHASE_WEAPON_KEY, PHASE_AVATAR_KEY, PHASE_SKILL_KEY),
+    PhaseOrder.WEAPON_SKILL_AVATAR: (PHASE_WEAPON_KEY, PHASE_SKILL_KEY, PHASE_AVATAR_KEY),
+}
 
 
 class CommonResourcePriority(str, Enum):
@@ -292,6 +331,16 @@ class MaterialItem:
 
 
 @dataclass
+class CostIssue:
+    """离线核算产生的结构化缺失/警告记录（带角色与所属养成阶段）。"""
+
+    avatar_id: int = 0
+    avatar_name: str = ''
+    phase_key: str = ''  # phase:avatar / phase:skill / phase:weapon；空串表示不归属具体阶段
+    message: str = ''
+
+
+@dataclass
 class AvatarCalcResponse:
     """单角色调用官方 avatar_calc 的结构化响应。"""
 
@@ -303,6 +352,7 @@ class AvatarCalcResponse:
     user_owns_materials: dict[int, int] = field(default_factory=dict)
     coin_id: int = 10
     avatar_name: str = ''
+    cost_issues: list[CostIssue] = field(default_factory=list)
 
 
 @dataclass
@@ -359,7 +409,13 @@ class DungeonFarmEntry:
 
 @dataclass
 class AgentPlanStage:
-    """按代理人顺位排程时的单个代理人阶段核算摘要。"""
+    """分段排程摘要。
+
+    - 按代理人顺位：每个代理人一条（`order` 为顺位，`stage_key=agent:<id>`）；
+    - 按养成阶段：`agent_stages` 保存阶段级摘要（`stage_key=phase:<key>`，`order` 为阶段序），
+      `phase_avatar_stages` 保存阶段内按角色顺位逐段核算的摘要（`order` 为阶段内顺位，
+      `stage_key=phase:<key>:agent:<id>`）。
+    """
 
     order: int
     stage_key: str
@@ -374,6 +430,12 @@ class AgentPlanStage:
     deferred_weapon_exp_lack: int = 0   # 全局沉底模式下该顺位分摊的音擎经验净缺口（单位：EXP）
     already_fulfilled: bool = False
     hard_material_fulfilled: bool = False
+    # 以下字段仅在阶段模式（PlanScheduleMode.PHASE）填充
+    stage_label: str = ''               # 阶段可读名称（角色等级与突破 / 技能与核心 / 音擎）
+    phase_key: str = ''                 # phase:avatar / phase:skill / phase:weapon（全局沉底段为空）
+    agent_count: int = 0                # 该阶段有目标需求的去重代理人数（选项生效后、扣库存前）
+    missing_agents: list[str] = field(default_factory=list)  # 该阶段缺少映射数据的代理人名
+    unplanned_note: str = ''            # 无可刷条目但存在未纳入计划的需求时的说明
 
 
 @dataclass
@@ -393,6 +455,9 @@ class PlannerOptions:
     common_resource_priority: CommonResourcePriority = CommonResourcePriority.DENNY_GLOBAL_LAST
     deep_pursuit_scope: DeepPursuitScope | None = None
     card_split_strategy: CardSplitStrategy = CardSplitStrategy.AUTO_DAILY
+    # 阶段模式专属选项（不影响其它排程模式）
+    phase_order: PhaseOrder = PhaseOrder.AVATAR_SKILL_WEAPON
+    phase_denny_priority: PhaseDennyPriority = PhaseDennyPriority.FOLLOW_PHASE
 
     def resolved_max_cards_per_run(self) -> int:
         """解析当前生效的实战模拟室单场最大卡数（1~5）。"""
@@ -408,7 +473,7 @@ class PlannerOptions:
                 if self.allow_deep_pursuit
                 else DeepPursuitScope.DISABLED
             )
-        if self.schedule_mode == PlanScheduleMode.AGGREGATE and scope == DeepPursuitScope.FIRST_AGENT:
+        if self.schedule_mode in (PlanScheduleMode.AGGREGATE, PlanScheduleMode.PHASE) and scope == DeepPursuitScope.FIRST_AGENT:
             return DeepPursuitScope.DISABLED
         return scope
 
@@ -426,4 +491,5 @@ class PlanCalculationSummary:
     estimated_days: float = 0.0
     warnings: list[str] = field(default_factory=list)
     agent_stages: list[AgentPlanStage] = field(default_factory=list)
+    phase_avatar_stages: list[AgentPlanStage] = field(default_factory=list)  # 阶段模式：阶段内按角色顺位的各段摘要
     schedule_mode: PlanScheduleMode = PlanScheduleMode.AGGREGATE
