@@ -1556,3 +1556,642 @@ def test_userscript_guide_dialog_and_import_dialog_entry(tmp_path: Path, monkeyp
         import_dlg.close()
         iface.close()
         app.processEvents()
+
+
+# ─── 按养成阶段：界面入口/选项同步/重启恢复(A09)与状态进度展示(A07/A11) ────
+
+
+def test_phase_schedule_ui_controls_strip_headers_and_restart(tmp_path: Path, monkeypatch) -> None:
+    """A07/A09：阶段模式入口与选项双向同步、摘要条与分组头、重启恢复阶段偏好且不丢顺位/追猎设置。"""
+    from cultivate_planner.core.models import (
+        CommonResourcePriority,
+        DeepPursuitScope,
+        PhaseDennyPriority,
+        PhaseOrder,
+        PlanScheduleMode,
+    )
+    from cultivate_planner.ui.planner_interface import (
+        CultivatePlannerInterface,
+        DEEP_PURSUIT_OPTIONS_AGGREGATE,
+    )
+    from cultivate_planner.ui.styles import PlanStageHeaderWidget
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    cfg = configs[const.APP_ID]
+    snap = _make_three_agent_shared_dungeon_snapshot()
+    iface.import_snapshot(snap)
+    app.processEvents()
+
+    # 默认合并总算：阶段快捷行隐藏、设置页阶段控件禁用、阶段摘要条隐藏
+    assert iface._current_schedule_mode() == PlanScheduleMode.AGGREGATE
+    assert iface.phase_quick_row.isHidden()
+    assert not iface.phase_order_editor.isEnabled()
+    assert not iface.phase_order_quick_editor.isEnabled()
+    assert not iface.phase_denny_combo.isEnabled()
+    assert iface.plan_phase_strip.isHidden()
+
+    # 先在顺位模式下配置通用资源跟随、深度追猎仅首位、并调整顺位，再切到阶段模式
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+    iface._set_combo_by_data(iface.common_priority_combo, CommonResourcePriority.FOLLOW_AGENT.value)
+    iface._set_combo_by_data(iface.deep_pursuit_combo, DeepPursuitScope.FIRST_AGENT.value)
+    iface._on_target_filter_clicked('enabled')
+    app.processEvents()
+    iface.priority_summary_strip.adjust_btn.click()
+    app.processEvents()
+    iface._priority_cards[2].top_btn.click()
+    app.processEvents()
+    ordered_before = [t.avatar_id for t in iface._state.ordered_enabled_targets()]
+    assert ordered_before == [1091, 1041, 1101]
+    assert cfg.common_resource_priority == CommonResourcePriority.FOLLOW_AGENT.value
+    assert cfg.deep_pursuit_scope == DeepPursuitScope.FIRST_AGENT.value
+
+    # 切到「按养成阶段（全体等级优先）」：快捷与设置页下拉同步，配置落盘
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.PHASE.value)
+    app.processEvents()
+    assert iface._current_schedule_mode() == PlanScheduleMode.PHASE
+    assert iface.schedule_mode_combo.currentData() == PlanScheduleMode.PHASE.value
+    assert cfg.schedule_mode == PlanScheduleMode.PHASE.value
+    assert not iface.phase_quick_row.isHidden()
+    assert iface.phase_order_editor.isEnabled()
+    assert iface.phase_order_quick_editor.isEnabled()
+    assert iface.phase_denny_combo.isEnabled()
+    assert not iface.common_priority_combo.isEnabled()
+    assert not iface.priority_summary_strip.isHidden()  # 阶段模式复用「培养顺位」摘要条
+    assert iface.target_view_stack.currentIndex() == 0
+
+    # 阶段模式不提供 FIRST_AGENT 选项且按 DISABLED 生效，但顺位模式的偏好值不被覆盖
+    deep_items = [
+        iface.deep_pursuit_combo.itemData(i) for i in range(iface.deep_pursuit_combo.count())
+    ]
+    assert deep_items == [val for _, val in DEEP_PURSUIT_OPTIONS_AGGREGATE]
+    assert DeepPursuitScope.FIRST_AGENT.value not in deep_items
+    assert iface.deep_pursuit_combo.currentData() == DeepPursuitScope.DISABLED.value
+    assert iface._current_deep_pursuit_scope() == DeepPursuitScope.DISABLED
+    assert cfg.deep_pursuit_scope == DeepPursuitScope.FIRST_AGENT.value
+    assert cfg.common_resource_priority == CommonResourcePriority.FOLLOW_AGENT.value
+
+    summary = iface._last_summary
+    assert summary is not None and summary.schedule_mode == PlanScheduleMode.PHASE
+    assert [s.stage_key for s in summary.agent_stages] == [
+        'phase:avatar', 'phase:skill', 'phase:weapon',
+    ]
+    assert all(s.avatar_id == 0 for s in summary.agent_stages)
+    assert '按养成阶段' in iface.plan_meta_label.text()
+    assert '丁尼跟随阶段' in iface.plan_meta_label.text()
+    assert '阶段内按角色顺位' in iface.plan_meta_label.text()
+
+    # 阶段摘要总览条：① ② ③ 三行 + 人数/电量/状态 + 合计行
+    strip = iface.plan_phase_strip
+    assert not strip.isHidden()
+    assert len(strip._row_widgets) == 3
+    assert [row[1].text() for row in strip._row_widgets] == ['①', '②', '③']
+    assert [row[2].text() for row in strip._row_widgets] == ['角色等级与突破', '技能与核心', '音擎']
+    assert [row[3].text() for row in strip._row_widgets] == ['3 位', '3 位', '0 位']
+    assert [row[5].text() for row in strip._row_widgets] == ['待刷取', '待刷取', '无需培养']
+    assert '合计' in strip.total_label.text() and '电量' in strip.total_label.text()
+
+    # 表格按「阶段 → 阶段内角色顺位」两级分组：始终保留三个阶段头（音擎无需求也保留），
+    # 每个有计划的阶段内再按培养顺位展示角色段头 #1/#2/#3。
+    header_rows = [
+        (r, iface.plan_table.cellWidget(r, 0))
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 0), PlanStageHeaderWidget)
+    ]
+    assert all(iface.plan_table.columnSpan(r, 0) == 6 for r, _ in header_rows)
+    headers = [w for _, w in header_rows]
+    phase_headers = [h for h in headers if h.lead_badge.text().startswith('阶段')]
+    role_headers = [h for h in headers if h.lead_badge.text().startswith('#')]
+    assert [h.lead_badge.text() for h in phase_headers] == ['阶段1', '阶段2', '阶段3']
+    assert [h.title_label.text() for h in phase_headers] == ['角色等级与突破', '技能与核心', '音擎']
+    assert phase_headers[0].subtitle_label is not None and '3 位代理人' in phase_headers[0].subtitle_label.text()
+    assert phase_headers[2].subtitle_label is not None and '0 位代理人' in phase_headers[2].subtitle_label.text()
+    assert phase_headers[2].status_badge is not None and phase_headers[2].status_badge.text() == '无需培养'
+    assert phase_headers[0].status_badge is None and phase_headers[0].progress_badge is None
+    # 前序已在顺位模式把顺位调整为 [1091, 1041, 1101]；等级/技能两阶段按该顺位各分三段
+    assert [h.lead_badge.text() for h in role_headers] == ['#1', '#2', '#3', '#1', '#2', '#3']
+    assert [h.title_label.text() for h in role_headers] == [
+        '星见雅', '「11号」', '伊芙琳', '星见雅', '「11号」', '伊芙琳',
+    ]
+    assert all(
+        h.subtitle_label is not None and '培养顺位第' in h.subtitle_label.text()
+        for h in role_headers
+    )
+    # 层级顺序：阶段头后紧跟该阶段的角色段头（如 阶段1 → #1/#2/#3 → 阶段2 → #1/#2/#3 → 阶段3）
+    badge_seq = [h.lead_badge.text() for h in headers]
+    assert badge_seq == [
+        '阶段1', '#1', '#2', '#3', '阶段2', '#1', '#2', '#3', '阶段3',
+    ]
+
+    def current_headers() -> list:
+        return [
+            iface.plan_table.cellWidget(r, 0)
+            for r in range(iface.plan_table.rowCount())
+            if isinstance(iface.plan_table.cellWidget(r, 0), PlanStageHeaderWidget)
+        ]
+
+    def current_phase_headers() -> list:
+        return [
+            h for h in current_headers() if h.lead_badge.text().startswith('阶段')
+        ]
+
+    def current_role_headers() -> list:
+        return [
+            h for h in current_headers() if h.lead_badge.text().startswith('#')
+        ]
+
+    # 阶段顺序编辑器（三张阶段卡片，点选两张交换位置，非下拉）：两处同步、即时重排、配置落盘
+    quick_editor = iface.phase_order_quick_editor
+    settings_editor = iface.phase_order_editor
+    default_keys = ['phase:avatar', 'phase:skill', 'phase:weapon']
+    assert quick_editor.order() == default_keys
+    assert settings_editor.order() == default_keys
+    quick_chips = quick_editor._chips
+    assert quick_editor.selected_key() is None
+    assert [quick_chips[k].order_label.text() for k in quick_editor.order()] == ['①', '②', '③']
+    assert '交换' in quick_editor.hint_label.text()
+    assert not quick_editor.hint_label.isHidden()
+
+    # 选中同一张卡片再点一次 → 取消选中，顺序不变
+    quick_editor.click_chip('phase:skill')
+    assert quick_editor.selected_key() == 'phase:skill'
+    assert quick_chips['phase:skill'].property('selected') == 'true'
+    assert quick_chips['phase:avatar'].property('selected') == 'false'
+    quick_editor.click_chip('phase:skill')
+    assert quick_editor.selected_key() is None
+    assert quick_chips['phase:skill'].property('selected') == 'false'
+    assert quick_editor.order() == default_keys and cfg.phase_order == PhaseOrder.AVATAR_SKILL_WEAPON.value
+
+    # 点选技能卡片，再点等级卡片 → 两者交换 → 技能优先（技能→等级→音擎），设置页卡片同步
+    quick_editor.click_chip('phase:skill')
+    quick_editor.click_chip('phase:avatar')
+    app.processEvents()
+    assert quick_editor.selected_key() is None
+    assert quick_chips['phase:avatar'].property('selected') == 'false'
+    assert quick_editor.order() == ['phase:skill', 'phase:avatar', 'phase:weapon']
+    assert settings_editor.order() == ['phase:skill', 'phase:avatar', 'phase:weapon']
+    assert [quick_chips[k].order_label.text() for k in quick_editor.order()] == ['①', '②', '③']
+    assert cfg.phase_order == PhaseOrder.SKILL_AVATAR_WEAPON.value
+    assert [s.stage_key for s in iface._last_summary.agent_stages] == [
+        'phase:skill', 'phase:avatar', 'phase:weapon',
+    ]
+    assert [row[2].text() for row in strip._row_widgets] == ['技能与核心', '角色等级与突破', '音擎']
+    assert [h.title_label.text() for h in current_phase_headers()] == ['技能与核心', '角色等级与突破', '音擎']
+    assert [h.lead_badge.text() for h in current_phase_headers()] == ['阶段1', '阶段2', '阶段3']
+    assert [h.title_label.text() for h in current_role_headers()][:3] == ['星见雅', '「11号」', '伊芙琳']
+    assert [h.lead_badge.text() for h in current_role_headers()] == ['#1', '#2', '#3', '#1', '#2', '#3']
+    assert '技能核心→等级→音擎' in iface.plan_meta_label.text()
+
+    # 在设置页点选音擎卡片、再点技能卡片 → 音擎优先（音擎→等级→技能）
+    settings_editor.click_chip('phase:weapon')
+    assert settings_editor.selected_key() == 'phase:weapon'
+    assert settings_editor._chips['phase:weapon'].property('selected') == 'true'
+    settings_editor.click_chip('phase:skill')
+    app.processEvents()
+    assert quick_editor.order() == ['phase:weapon', 'phase:avatar', 'phase:skill']
+    assert settings_editor.order() == ['phase:weapon', 'phase:avatar', 'phase:skill']
+    assert cfg.phase_order == PhaseOrder.WEAPON_AVATAR_SKILL.value
+    assert [s.stage_key for s in iface._last_summary.agent_stages] == [
+        'phase:weapon', 'phase:avatar', 'phase:skill',
+    ]
+    # 音擎阶段的材料仍全部留在音擎阶段（不再有音擎经验提前合并）
+    assert not any(
+        e.stage_key.startswith(('phase:avatar', 'phase:skill'))
+        and (
+            '音擎' in (e.material_label or '')
+            or '音擎' in (e.mission_type_name or '')
+        )
+        for e in iface._last_summary.charge_plan_entries
+    )
+
+    # 再交换一次得到 等级→音擎→技能，快捷行同步
+    settings_editor.click_chip('phase:weapon')
+    settings_editor.click_chip('phase:avatar')
+    app.processEvents()
+    assert quick_editor.order() == ['phase:avatar', 'phase:weapon', 'phase:skill']
+    assert settings_editor.order() == ['phase:avatar', 'phase:weapon', 'phase:skill']
+    assert cfg.phase_order == PhaseOrder.AVATAR_WEAPON_SKILL.value
+    assert [s.stage_key for s in iface._last_summary.agent_stages] == [
+        'phase:avatar', 'phase:weapon', 'phase:skill',
+    ]
+    assert [row[2].text() for row in strip._row_widgets] == ['角色等级与突破', '音擎', '技能与核心']
+    assert [h.title_label.text() for h in current_phase_headers()] == ['角色等级与突破', '音擎', '技能与核心']
+    assert '等级→音擎→技能' in iface.plan_meta_label.text()
+
+    # 设置 → 快捷：仅丁尼全局沉底，追加全局沉底分组头（摘要条仍只列三阶段）
+    iface._set_combo_by_data(iface.phase_denny_combo, PhaseDennyPriority.DENNY_GLOBAL_LAST.value)
+    app.processEvents()
+    assert iface.phase_denny_quick_combo.currentData() == PhaseDennyPriority.DENNY_GLOBAL_LAST.value
+    assert cfg.phase_denny_priority == PhaseDennyPriority.DENNY_GLOBAL_LAST.value
+    assert any(e.stage_key == 'deferred_common' for e in iface._last_summary.charge_plan_entries)
+    assert len(strip._row_widgets) == 3
+    all_header_texts = [
+        iface.plan_table.cellWidget(r, 0).lead_badge.text()
+        for r in range(iface.plan_table.rowCount())
+        if isinstance(iface.plan_table.cellWidget(r, 0), PlanStageHeaderWidget)
+    ]
+    assert '全局沉底' in all_header_texts
+    assert '仅丁尼全局沉底' in iface.plan_meta_label.text()
+
+    # 音擎经验选项已移除：快捷行与设置页不再提供相关控件
+    assert not hasattr(iface, 'merge_weapon_exp_combo')
+    assert not hasattr(iface, 'merge_weapon_exp_quick_combo')
+    assert '音擎经验' not in iface.plan_meta_label.text()
+
+    # 模拟重启：全新界面从配置恢复阶段模式及三个阶段选项，原顺位/资源/追猎设置保留
+    iface.close()
+    app.processEvents()
+    iface2 = CultivatePlannerInterface(iface.ctx)
+    iface2.resize(1200, 760)
+    iface2.on_interface_shown()
+    app.processEvents()
+    assert iface2._current_schedule_mode() == PlanScheduleMode.PHASE
+    assert iface2.schedule_mode_combo.currentData() == PlanScheduleMode.PHASE.value
+    assert iface2.schedule_mode_quick_combo.currentData() == PlanScheduleMode.PHASE.value
+    assert iface2.phase_order_quick_editor.order() == ['phase:avatar', 'phase:weapon', 'phase:skill']
+    assert iface2.phase_order_editor.order() == ['phase:avatar', 'phase:weapon', 'phase:skill']
+    assert iface2.phase_denny_quick_combo.currentData() == PhaseDennyPriority.DENNY_GLOBAL_LAST.value
+    assert iface2.phase_denny_combo.currentData() == PhaseDennyPriority.DENNY_GLOBAL_LAST.value
+    assert iface2._last_summary is not None
+    assert iface2._last_summary.schedule_mode == PlanScheduleMode.PHASE
+    assert [s.stage_key for s in iface2._last_summary.agent_stages] == [
+        'phase:avatar', 'phase:weapon', 'phase:skill',
+    ]
+    assert any(e.stage_key == 'deferred_common' for e in iface2._last_summary.charge_plan_entries)
+    assert [t.avatar_id for t in iface2._state.ordered_enabled_targets()] == ordered_before
+    assert cfg.deep_pursuit_scope == DeepPursuitScope.FIRST_AGENT.value
+    assert cfg.common_resource_priority == CommonResourcePriority.FOLLOW_AGENT.value
+
+    # 切回顺位模式：FIRST_AGENT 偏好与通用资源策略恢复
+    iface2._set_combo_by_data(iface2.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+    assert iface2.deep_pursuit_combo.currentData() == DeepPursuitScope.FIRST_AGENT.value
+    assert iface2._current_deep_pursuit_scope() == DeepPursuitScope.FIRST_AGENT
+    assert iface2.common_priority_combo.currentData() == CommonResourcePriority.FOLLOW_AGENT.value
+    assert [t.avatar_id for t in iface2._state.ordered_enabled_targets()] == ordered_before
+    iface2.close()
+    app.processEvents()
+
+
+def _make_phase_weapon_skill_snapshot() -> CultivateSnapshot:
+    """妮可 60 级仅核心技 6→7 且专属音擎未满级：技能、音擎两个阶段均有实际条目，便于验证换序。"""
+    return CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'exported_at': '2026-12-03T10:00:00+08:00',
+            'server': 'cn',
+            'role': {'uid': '***0002', 'region': 'prod_gf_cn', 'nickname': '阶段进度', 'level': 60},
+            'selected_avatar_ids': [1031],
+            'avatars': [
+                {
+                    'avatar_id': 1031,
+                    'name': '妮可',
+                    'rarity': 'A',
+                    'element_type': 205,
+                    'profession': 4,
+                    'unlocked': True,
+                    'level': 60,
+                    'promotes': 6,
+                    'rank': 6,
+                    'skills': {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 6},
+                    'signature_weapon_id': 13103,
+                    'equipped_weapon': {
+                        'weapon_id': 13103, 'name': '聚宝箱', 'rarity': 'A', 'profession': 4,
+                        'level': 20, 'promotes': 1,
+                    },
+                }
+            ],
+            'weapons': [
+                {
+                    'weapon_id': 13103, 'name': '聚宝箱', 'rarity': 'A', 'profession': 4,
+                    'owned': [{'level': 20, 'promotes': 1}],
+                }
+            ],
+            'inventory': {'10': 100_000},
+            'inventory_by_name': {'丁尼': 100_000},
+            'avatar_materials': {
+                '1031': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '浊纹晶质'},
+            },
+        }
+    )
+
+
+def _strip_status_by_title(strip, title: str) -> str:
+    for row in strip._row_widgets:
+        if row[2].text() == title:
+            return row[5].text()
+    raise AssertionError(f'摘要条缺少阶段：{title}')
+
+
+def test_phase_schedule_strip_progress_status_and_option_change_invalidation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A07/A11：阶段进度（已执行 X/Y 场）、状态区分、换序后旧进度失效与空状态不写零场次。"""
+    from cultivate_planner.core.models import (
+        AgentPlanStage,
+        PhaseDennyPriority,
+        PlanCalculationSummary,
+        PlanScheduleMode,
+    )
+    from cultivate_planner.ui.planner_interface import aggregate_plan_entries
+    from cultivate_planner.ui.styles import PlanStageHeaderWidget
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_phase_weapon_skill_snapshot()
+    iface.import_snapshot(snap)
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.PHASE.value)
+    app.processEvents()
+    assert iface._last_summary is not None
+    strip = iface.plan_phase_strip
+    assert [row[2].text() for row in strip._row_widgets] == ['角色等级与突破', '技能与核心', '音擎']
+
+    # 写入前：总进度条提示尚未写入；等级无需培养、技能/音擎待刷取
+    assert iface.plan_progress_strip._state == 'empty'
+    assert '尚未写入计划' in iface.plan_progress_strip.detail_label.text()
+    assert _strip_status_by_title(strip, '角色等级与突破') == '无需培养'
+    assert _strip_status_by_title(strip, '技能与核心') == '待刷取'
+    assert _strip_status_by_title(strip, '音擎') == '待刷取'
+
+    # 写入计划：三阶段条目写入托管队列、进度可追踪、0/N 场
+    iface._on_write_plans_clicked()
+    app.processEvents()
+    report = iface._progress_report
+    assert report.is_tracked
+    assert report.tracked_entries == report.total_entries and report.total_entries > 0
+    assert _strip_status_by_title(strip, '角色等级与突破') == '无需培养'
+    assert _strip_status_by_title(strip, '技能与核心').startswith('待刷取（0/')
+    assert _strip_status_by_title(strip, '音擎').startswith('待刷取（0/')
+
+    # 执行首条体力计划（属于技能阶段）：技能阶段显示“已执行 X/Y 场”，分组头进度徽章同步
+    charge_cfg = configs['charge_plan']
+    first_item = charge_cfg.plan_list[0]
+    first_item.run_times = first_item.plan_times
+    iface.pivot.setCurrentItem('plans')
+    iface.stack.setCurrentIndex(1)
+    iface._refresh_live_progress(force=True)
+    app.processEvents()
+    assert iface._progress_report.executed_runs > 0
+    assert iface.plan_progress_strip._state in ('running', 'done')
+    skill_status = _strip_status_by_title(strip, '技能与核心')
+    assert '已执行' in skill_status or skill_status == '已完成'
+    assert _strip_status_by_title(strip, '音擎').startswith('待刷取（0/')
+    header_progress = [
+        w.progress_badge.text()
+        for r in range(iface.plan_table.rowCount())
+        if isinstance((w := iface.plan_table.cellWidget(r, 0)), PlanStageHeaderWidget)
+        and w.progress_badge is not None
+    ]
+    assert header_progress
+    assert any(t == '已完成' or t.endswith('场') for t in header_progress)
+
+    # 切换阶段顺序：点选音擎与技能两张卡片交换位置（后两段对调），条目实际换序，计划指纹变化，旧进度不再冒充新方案
+    iface.phase_order_quick_editor.click_chip('phase:weapon')
+    iface.phase_order_quick_editor.click_chip('phase:skill')
+    app.processEvents()
+    assert not iface._progress_report.is_tracked
+    assert '已变更' in iface.plan_progress_strip.detail_label.text()
+    assert [row[2].text() for row in strip._row_widgets] == ['角色等级与突破', '音擎', '技能与核心']
+    assert _strip_status_by_title(strip, '技能与核心') == '待刷取'
+    assert _strip_status_by_title(strip, '音擎') == '待刷取'
+
+    # 状态区分（总览条与分组头一致）：无需培养 / 材料已齐 / 数据不完整 / 部分未纳入 / 丁尼已排至末尾
+    empty_rows: list = []
+    stage_none = AgentPlanStage(order=1, stage_key='phase:weapon', avatar_id=0, agent_count=0)
+    assert iface._phase_overview_status(stage_none, empty_rows) == ('无需培养', 'muted')
+    stage_ready = AgentPlanStage(order=2, stage_key='phase:skill', avatar_id=0, agent_count=2)
+    assert iface._phase_overview_status(stage_ready, empty_rows) == ('材料已齐', 'green')
+    assert iface._phase_stage_status_badge(stage_ready, empty_rows) == ('材料已齐', 'green')
+    stage_missing = AgentPlanStage(
+        order=2, stage_key='phase:skill', avatar_id=0, agent_count=2, missing_agents=['甲'],
+    )
+    assert iface._phase_overview_status(stage_missing, empty_rows) == ('数据不完整', 'amber')
+    assert iface._phase_stage_status_badge(stage_missing, empty_rows) == ('数据不完整', 'amber')
+    stage_unplanned = AgentPlanStage(
+        order=2, stage_key='phase:skill', avatar_id=0, agent_count=2,
+        unplanned_note='含未映射副本的新材料，未纳入计划',
+    )
+    assert iface._phase_overview_status(stage_unplanned, empty_rows) == ('部分资源未纳入', 'amber')
+    assert iface._phase_stage_status_badge(stage_unplanned, empty_rows) == (
+        '含未映射副本的新材料，未纳入计划', 'amber',
+    )
+
+    # 仅剩沉底丁尼：设置页切到“仅丁尼全局沉底”后，该阶段显示“丁尼已排至末尾”
+    iface._set_combo_by_data(iface.phase_denny_combo, PhaseDennyPriority.DENNY_GLOBAL_LAST.value)
+    app.processEvents()
+    stage_deferred = AgentPlanStage(
+        order=2, stage_key='phase:skill', avatar_id=0, agent_count=1, deferred_denny_lack=50_000,
+    )
+    assert iface._phase_overview_status(stage_deferred, empty_rows) == ('丁尼已排至末尾', 'amber')
+
+    # 仅免费周本：无电量但展示“免费周本 N 场”，摘要行状态仍为待刷取（非已完成/已齐）
+    fake_summary = PlanCalculationSummary(
+        schedule_mode=PlanScheduleMode.PHASE,
+        agent_stages=[AgentPlanStage(
+            order=2, stage_key='phase:skill', phase_key='phase:skill',
+            stage_label='技能与核心', avatar_id=0, agent_count=2, total_stamina=0,
+        )],
+        total_stamina=0,
+    )
+    fake_row = SimpleNamespace(
+        stage_key='phase:skill', target_plan='notorious_hunt', total_runs=3, entry_refs=[],
+    )
+    iface._refresh_phase_strip(fake_summary, [fake_row])
+    app.processEvents()
+    assert len(strip._row_widgets) == 1
+    assert strip._row_widgets[0][4].text() == '免费周本 3 场'
+    assert strip._row_widgets[0][5].text() == '待刷取'
+    assert '合计 0 电量' in strip.total_label.text()
+
+    # 恢复当前快照的展示，再验证完全无目标：空态、不展示三阶段摘要、写入按钮禁用、无零场次计划
+    iface.recalculate_from_snapshot()
+    app.processEvents()
+    while any(t.enabled for t in iface._state.targets):
+        idx = next(i for i, t in enumerate(iface._state.targets) if t.enabled)
+        iface._on_toggle_target_enabled(idx, False)
+        app.processEvents()
+    summary = iface._last_summary
+    assert summary is not None
+    assert summary.agent_stages == []
+    assert summary.charge_plan_entries == [] and summary.notorious_hunt_entries == []
+    assert strip.isHidden()
+    assert iface.plan_table.rowCount() == 0
+    assert not iface.write_plan_btn.isEnabled()
+    assert not iface.plan_write_mirror_btn.isEnabled()
+    assert aggregate_plan_entries(summary) == []
+    iface.close()
+    app.processEvents()
+
+
+def test_layout_no_horizontal_overflow_at_common_window_sizes_all_modes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A12：1140×760 与 1008×680 下三种排程模式的四个页面无横向溢出、阶段控件不重叠、关键按钮可用。"""
+    from PySide6.QtWidgets import QScrollArea
+
+    from cultivate_planner.core.models import PlanScheduleMode
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot()
+    iface.show()
+    app.processEvents()
+    iface.import_snapshot(snap)
+    app.processEvents()
+
+    def outer_scroll_for(page) -> QScrollArea | None:
+        for sa in iface.findChildren(QScrollArea):
+            widget = sa.widget()
+            if widget is not None and (widget is page or widget.isAncestorOf(page)):
+                return sa
+        return None
+
+    for width, height in ((1140, 760), (1008, 680)):
+        iface.resize(width, height)
+        app.processEvents()
+        app.processEvents()
+        for mode in (
+            PlanScheduleMode.AGGREGATE,
+            PlanScheduleMode.SEQUENTIAL_AGENT,
+            PlanScheduleMode.PHASE,
+        ):
+            iface._set_combo_by_data(iface.schedule_mode_quick_combo, mode.value)
+            app.processEvents()
+            app.processEvents()
+            assert iface._last_summary is not None
+            for tab_name, idx in (('targets', 0), ('plans', 1), ('materials', 2), ('settings', 3)):
+                iface.pivot.setCurrentItem(tab_name)
+                iface.stack.setCurrentIndex(idx)
+                app.processEvents()
+                app.processEvents()
+                page = iface.stack.widget(idx)
+                outer = outer_scroll_for(page)
+                assert outer is not None, f'{width}x{height} {mode.value} {tab_name} 找不到外层滚动区'
+                assert outer.horizontalScrollBar().maximum() == 0, (
+                    f'{width}x{height} {mode.value} {tab_name} 出现横向溢出'
+                )
+                assert page.minimumSizeHint().width() <= outer.viewport().width(), (
+                    f'{width}x{height} {mode.value} {tab_name} 最小宽度超过可视宽度'
+                )
+                if tab_name == 'plans':
+                    assert iface.plan_table.width() <= page.width()
+                    if mode == PlanScheduleMode.PHASE:
+                        strip = iface.plan_phase_strip
+                        assert not strip.isHidden()
+                        assert strip.height() > 0 and strip.width() <= page.width()
+                    else:
+                        assert iface.plan_phase_strip.isHidden()
+                    assert iface.recalc_btn.isVisible() and iface.plan_write_mirror_btn.isVisible()
+                    assert iface.plan_write_mirror_btn.isEnabled()
+                elif tab_name == 'settings':
+                    order_geo = iface.phase_order_editor.geometry()
+                    denny_geo = iface.phase_denny_combo.geometry()
+                    assert order_geo.right() < denny_geo.left(), (
+                        f'{width}x{height} 阶段顺序与阶段丁尼控件重叠'
+                    )
+                    assert denny_geo.right() <= page.width()
+                elif tab_name == 'targets' and mode == PlanScheduleMode.PHASE:
+                    row = iface.phase_quick_row
+                    assert not row.isHidden()
+                    assert row.width() <= page.width()
+                    for child in (
+                        iface.phase_order_quick_editor,
+                        iface.phase_denny_quick_combo,
+                    ):
+                        assert child.isVisible()
+                        assert child.geometry().right() <= row.width()
+                        assert child.geometry().left() >= 0
+            # 计划页关键操作按钮在两种尺寸下均可见可用
+            iface.pivot.setCurrentItem('plans')
+            iface.stack.setCurrentIndex(1)
+            app.processEvents()
+            app.processEvents()
+            assert iface.recalc_btn.isVisible()
+            assert iface.plan_write_mirror_btn.isVisible() and iface.plan_write_mirror_btn.isEnabled()
+            assert iface.plan_progress_strip.refresh_btn.isVisible()
+            assert iface.write_plan_btn.isVisible() and iface.write_plan_btn.isEnabled()
+
+    iface.close()
+    app.processEvents()
+
+def test_phase_schedule_priority_workbench_reorders_role_segments_and_persists(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """阶段模式复用「培养顺位」：摘要条可见、可进工作台调整顺位，角色段顺序与核算随顺位变化并持久化。"""
+    from cultivate_planner.core.models import PlanScheduleMode
+    from cultivate_planner.ui.planner_interface import CultivatePlannerInterface
+    from cultivate_planner.ui.styles import PlanStageHeaderWidget
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    snap = _make_three_agent_shared_dungeon_snapshot()
+    iface.import_snapshot(snap)
+    app.processEvents()
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.PHASE.value)
+    app.processEvents()
+
+    # 阶段模式显示顺位摘要条（复用同一份培养顺位），meta 注明阶段内按角色顺位
+    assert not iface.priority_summary_strip.isHidden()
+    assert '阶段内按角色顺位' in iface.plan_meta_label.text()
+    default_order = [t.avatar_id for t in iface._state.ordered_enabled_targets()]
+    assert len(default_order) == 3
+
+    def role_headers() -> list:
+        return [
+            iface.plan_table.cellWidget(r, 0)
+            for r in range(iface.plan_table.rowCount())
+            if isinstance(iface.plan_table.cellWidget(r, 0), PlanStageHeaderWidget)
+            and iface.plan_table.cellWidget(r, 0).lead_badge.text().startswith('#')
+        ]
+
+    avatars = {a.avatar_id: a.name for a in snap.avatars}
+    first_phase_role_names = [avatars[aid] for aid in default_order]
+    assert [h.title_label.text() for h in role_headers()][:3] == first_phase_role_names
+    assert iface.target_view_stack.currentIndex() == 0
+
+    # 点击「调整顺位」进入工作台（阶段模式同样可用），把末尾卡片置顶
+    iface.priority_summary_strip.adjust_btn.click()
+    app.processEvents()
+    assert iface._is_priority_workbench_active()
+    assert iface.target_view_stack.currentIndex() == 1
+    moved_id = iface._priority_cards[-1].avatar_id
+    iface._priority_cards[-1].top_btn.click()
+    app.processEvents()
+    new_order = [t.avatar_id for t in iface._state.ordered_enabled_targets()]
+    assert new_order[0] == moved_id
+    assert sorted(new_order) == sorted(default_order)
+
+    # 阶段内角色段顺序与分组头随顺位重排，且阶段汇总与全局缺口不变
+    summary = iface._last_summary
+    assert summary is not None
+    avatar_segs = [s for s in summary.phase_avatar_stages if s.phase_key == 'phase:avatar']
+    assert [s.avatar_id for s in avatar_segs] == new_order
+    assert [h.title_label.text() for h in role_headers()][:3] == [avatars[aid] for aid in new_order]
+    assert [s.stage_key for s in summary.agent_stages] == [
+        'phase:avatar', 'phase:skill', 'phase:weapon',
+    ]
+    assert [s.agent_count for s in summary.agent_stages] == [3, 3, 0]
+
+    # 退出工作台回到目标列表；切到顺位模式共享同一顺位（复用同一份 priority_avatar_ids）
+    iface.exit_priority_btn.click()
+    app.processEvents()
+    assert iface.target_view_stack.currentIndex() == 0
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.SEQUENTIAL_AGENT.value)
+    app.processEvents()
+    assert [t.avatar_id for t in iface._state.ordered_enabled_targets()] == new_order
+    iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.PHASE.value)
+    app.processEvents()
+    assert [s.avatar_id for s in iface._last_summary.phase_avatar_stages if s.phase_key == 'phase:avatar'] == new_order
+
+    # 重启后仍按新顺位生成阶段内角色段
+    iface.close()
+    app.processEvents()
+    iface2 = CultivatePlannerInterface(iface.ctx)
+    iface2.resize(1200, 760)
+    iface2.on_interface_shown()
+    app.processEvents()
+    assert iface2._current_schedule_mode() == PlanScheduleMode.PHASE
+    assert [t.avatar_id for t in iface2._state.ordered_enabled_targets()] == new_order
+    assert iface2._last_summary is not None
+    assert [
+        s.avatar_id for s in iface2._last_summary.phase_avatar_stages if s.phase_key == 'phase:avatar'
+    ] == new_order
+    iface2.close()
+    app.processEvents()
