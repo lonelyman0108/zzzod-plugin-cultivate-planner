@@ -2022,6 +2022,45 @@ def test_phase_schedule_strip_progress_status_and_option_change_invalidation(
     app.processEvents()
 
 
+def test_phase_progress_counts_deep_pursuit_once(tmp_path: Path, monkeypatch) -> None:
+    from cultivate_planner.core.models import DeepPursuitScope, PlanScheduleMode
+    from cultivate_planner.ui.styles import PlanStageHeaderWidget
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    try:
+        snap = _make_phase_weapon_skill_snapshot()
+        snap.inventory_by_name.update({'高维数据：蚀梦残铁': 30, '特化以太芯片': 175})
+        iface.import_snapshot(snap)
+        iface._set_combo_by_data(iface.schedule_mode_quick_combo, PlanScheduleMode.PHASE.value)
+        iface.inc_denny_cb.setChecked(False)
+        iface._set_combo_by_data(iface.deep_pursuit_combo, DeepPursuitScope.ALL_AGENTS.value)
+        assert iface.kpi_hunt.sub_label.text() == '共需 4 场 · 含追猎 1 场'
+        iface._on_write_plans_clicked()
+        hunt = configs['notorious_hunt'].plan_list[0]
+        deep = next(item for item in configs['charge_plan'].plan_list if item.category_name == '恶名狩猎')
+        hunt.run_times = 3
+        iface._refresh_live_progress(force=True)
+        strip = iface.plan_phase_strip
+        assert _strip_status_by_title(strip, '技能与核心').startswith('已执行 3/4 场')
+        for filter_key in ('charge_plan', 'notorious_hunt', 'all'):
+            iface._on_plan_filter_clicked(filter_key)
+            headers = [
+                widget for index in range(iface.plan_table.rowCount())
+                if isinstance((widget := iface.plan_table.cellWidget(index, 0)), PlanStageHeaderWidget)
+                and widget.progress_badge is not None
+            ]
+            assert [header.progress_badge.text() for header in headers] == ['3/4 场', '3/4 场']
+        deep.run_times = 1
+        iface._refresh_live_progress(force=True)
+        assert _strip_status_by_title(strip, '技能与核心').startswith('已完成')
+        hunt.mission_type_name = '已改配关卡'
+        iface._refresh_live_progress(force=True)
+        assert _strip_status_by_title(strip, '技能与核心').startswith('进度未匹配')
+    finally:
+        iface.close()
+        app.processEvents()
+
+
 def test_layout_no_horizontal_overflow_at_common_window_sizes_all_modes(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -2132,6 +2171,11 @@ def test_phase_schedule_priority_workbench_reorders_role_segments_and_persists(
     assert '阶段内按角色顺位' in iface.plan_meta_label.text()
     default_order = [t.avatar_id for t in iface._state.ordered_enabled_targets()]
     assert len(default_order) == 3
+    assert sorted(
+        handle.agent_cell._rank_badge.text()
+        for handle in iface._target_row_handles.values()
+        if not handle.agent_cell._rank_badge.isHidden()
+    ) == ['#1', '#2', '#3']
 
     def role_headers() -> list:
         return [

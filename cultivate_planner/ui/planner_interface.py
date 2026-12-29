@@ -2935,8 +2935,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         self._update_target_counters_and_pills()
 
-        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
-        rank_map = self._enabled_rank_map() if is_sequential else {}
+        rank_map = self._enabled_rank_map() if self._supports_priority_order() else {}
 
         self._target_row_handles.clear()
         self.target_table.setUpdatesEnabled(False)
@@ -2987,7 +2986,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                     fulfilled=fulfilled,
                     muted=muted,
                     tooltip=boss_tip,
-                    rank_order=(rank_map.get(target.avatar_id) if (is_sequential and target.enabled) else None),
+                    rank_order=rank_map.get(target.avatar_id),
                 )
                 self.target_table.setCellWidget(r, 1, agent_cell)
 
@@ -3262,10 +3261,12 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             f'{cp_stages} 个关卡 · 模拟 {sim_cnt} / 挑战 {exp_cnt} / 追猎 {dp_cnt}',
         )
         nh_runs = sum(e.plan_times for e in nh_entries)
-        self.kpi_hunt.set_value(
-            f'{nh_cnt} 条',
-            f'每周免费额度共 {nh_runs} 场' if nh_cnt else '暂无周本缺口',
-        )
+        deep_runs = sum(entry.plan_times for entry in cp_entries if entry.category_name == '恶名狩猎')
+        hunt_detail = '暂无周本缺口'
+        if nh_runs:
+            policy = f'含追猎 {deep_runs} 场' if deep_runs else '按周免费刷取'
+            hunt_detail = f'共需 {nh_runs} 场 · {policy}'
+        self.kpi_hunt.set_value(f'{nh_cnt} 条', hunt_detail)
 
         # 刷新分段导航徽标
         if 'plans' in self.pivot.items:
@@ -3308,6 +3309,15 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             return '丁尼已排至末尾', 'amber'
         return '材料已齐', 'green'
 
+    def _phase_progress_warning(self, refs: list[tuple[str, int]]) -> str:
+        all_skipped = bool(refs)
+        for target_plan, index in refs:
+            progress = self._progress_report.entry_progress(target_plan, index)
+            all_skipped = all_skipped and progress.skipped
+            if not progress.matched and not progress.skipped and progress.plan_id:
+                return '进度未匹配'
+        return '已跳过' if all_skipped else ''
+
     def _phase_overview_status(
         self,
         stage: AgentPlanStage,
@@ -3317,8 +3327,13 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         has_entries = any(r.total_runs > 0 for r in stage_rows)
         if has_entries:
             stage_refs = [ref for row in stage_rows for ref in row.entry_refs]
-            executed, planned, tracked = self._progress_report.sum_refs(stage_refs)
-            if tracked and planned > 0:
+            warning = self._phase_progress_warning(stage_refs)
+            executed, planned, tracked = self._progress_report.sum_refs(
+                stage_refs, dedup_deep_pursuit=True,
+            )
+            if warning:
+                base_text, base_tone = warning, 'amber'
+            elif tracked and planned > 0:
                 if executed >= planned:
                     base_text, base_tone = '已完成', 'green'
                 elif executed > 0:
@@ -3419,7 +3434,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         if stage.total_stamina > 0:
             metrics_text = f'本段 {stage.total_stamina:,} 电量'
             if hunt_runs > 0:
-                metrics_text += f' · 免费周本 {hunt_runs} 场'
+                metrics_text += f' · 周本共需 {hunt_runs} 场'
             metrics_text += f' · 累计第 {stage.cumulative_days} 天'
             accent_tone = 'blue'
         elif hunt_runs > 0:
@@ -3461,11 +3476,16 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         has_entries = any(r.total_runs > 0 for r in stage_rows)
         hunt_runs = sum(r.total_runs for r in stage_rows if r.target_plan == 'notorious_hunt')
         phase_lbl = PHASE_LABELS.get(stage.phase_key, f'阶段{stage.order}')
-        subtitle = f'{phase_lbl} · 培养顺位第 {stage.order} 位'
+        priority_order = stage.priority_order or stage.order
+        subtitle = f'{phase_lbl} · 培养顺位第 {priority_order} 位'
 
         status_text = ''
         status_tone = 'muted'
-        if not has_entries:
+        if stage.missing_agents:
+            status_text, status_tone = '数据不完整', 'amber'
+        elif stage.unplanned_note:
+            status_text, status_tone = '部分资源未纳入', 'amber'
+        elif not has_entries:
             if (
                 stage.deferred_denny_lack > 0
                 and self._current_phase_denny_priority() == PhaseDennyPriority.DENNY_GLOBAL_LAST
@@ -3479,7 +3499,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         if stage.total_stamina > 0:
             metrics_text = f'本段 {stage.total_stamina:,} 电量'
             if hunt_runs > 0:
-                metrics_text += f' · 免费周本 {hunt_runs} 场'
+                metrics_text += f' · 周本共需 {hunt_runs} 场'
             metrics_text += f' · 累计第 {stage.cumulative_days} 天'
             accent_tone = 'blue'
         elif hunt_runs > 0:
@@ -3493,8 +3513,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             accent_tone = 'green' if stage.hard_material_fulfilled else 'muted'
 
         return PlanStageHeaderWidget(
-            lead_badge=f'#{stage.order}',
-            lead_tone='blue' if stage.order == 1 else 'cyan',
+            lead_badge=f'#{priority_order}',
+            lead_tone='blue' if priority_order == 1 else 'cyan',
             title=stage.avatar_name or stage.stage_label or f'代理人#{stage.avatar_id}',
             subtitle=subtitle,
             status_text=status_text,
@@ -3521,7 +3541,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         progress_text = ''
         progress_tone = 'muted'
-        if stage_tracked and stage_planned > 0:
+        if summary.schedule_mode == PlanScheduleMode.PHASE:
+            progress_text = self._phase_progress_warning(stage_refs)
+        if progress_text:
+            progress_tone = 'amber'
+        elif stage_tracked and stage_planned > 0:
             if stage_executed >= stage_planned:
                 progress_text = '已完成'
                 progress_tone = 'green'
@@ -3655,8 +3679,15 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         render_rows: list[tuple[str, Any]] = []
         if summary.schedule_mode in STAGED_SCHEDULE_MODES:
             stage_map = {st.stage_key: st for st in summary.agent_stages}
+            phase_header_rows: dict[str, list[_AggregatedDungeon]] = {}
             if summary.schedule_mode == PlanScheduleMode.PHASE:
                 stage_map.update({st.stage_key: st for st in summary.phase_avatar_stages})
+                for row in all_agg:
+                    segment = stage_map.get(row.stage_key)
+                    if segment is not None and segment.phase_key:
+                        phase_header_rows.setdefault(segment.phase_key, []).append(row)
+                        if segment.avatar_id:
+                            phase_header_rows.setdefault(segment.stage_key, []).append(row)
             rows_by_stage: dict[str, list[_AggregatedDungeon]] = {}
             stage_order_keys: list[str] = []
             for row in visible:
@@ -3688,13 +3719,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                                 or seg.deferred_weapon_exp_lack > 0
                             )
                         )
-                        if (show_all and (seg_rows or has_deferred_only)) or (seg_rows):
+                        if seg_rows or (show_all and (has_deferred_only or seg.unplanned_note or seg.missing_agents)):
                             visible_segs.append(seg)
-                    if show_all:
-                        # 有有效目标时始终保留三个阶段分组头（含空阶段 / 已达标阶段）
-                        ordered_display_keys.append(phase_st.stage_key)
-                        seen_keys.add(phase_st.stage_key)
-                    elif visible_segs:
+                    if show_all or visible_segs:
                         ordered_display_keys.append(phase_st.stage_key)
                         seen_keys.add(phase_st.stage_key)
                     for seg in visible_segs:
@@ -3729,24 +3756,10 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             for skey in ordered_display_keys:
                 srows = rows_by_stage.get(skey, [])
                 stage_info = stage_map.get(skey)
-                header_rows = srows
-                if (
-                    summary.schedule_mode == PlanScheduleMode.PHASE
-                    and stage_info is not None
-                    and stage_info.avatar_id == 0
-                    and stage_info.phase_key
-                ):
-                    # 阶段级分组头汇总本阶段全部角色段的可见行；明细行挂在各角色段分组头下
-                    seg_keys = {
-                        seg.stage_key
-                        for seg in summary.phase_avatar_stages
-                        if seg.phase_key == stage_info.phase_key
-                    }
-                    header_rows = [row for row in visible if row.stage_key in seg_keys]
                 header_widget = self._build_stage_header_widget(
                     stage_key=skey,
                     stage_info=stage_info,
-                    stage_rows=header_rows,
+                    stage_rows=phase_header_rows.get(skey, srows),
                     summary=summary,
                 )
                 render_rows.append(('header', header_widget))

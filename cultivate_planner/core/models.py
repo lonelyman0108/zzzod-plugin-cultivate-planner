@@ -413,7 +413,7 @@ class AgentPlanStage:
 
     - 按代理人顺位：每个代理人一条（`order` 为顺位，`stage_key=agent:<id>`）；
     - 按养成阶段：`agent_stages` 保存阶段级摘要（`stage_key=phase:<key>`，`order` 为阶段序），
-      `phase_avatar_stages` 保存阶段内按角色顺位逐段核算的摘要（`order` 为阶段内顺位，
+      `phase_avatar_stages` 保存角色段摘要（`order` 为阶段内序号，`priority_order` 为全队培养顺位，
       `stage_key=phase:<key>:agent:<id>`）。
     """
 
@@ -436,6 +436,7 @@ class AgentPlanStage:
     agent_count: int = 0                # 该阶段有目标需求的去重代理人数（选项生效后、扣库存前）
     missing_agents: list[str] = field(default_factory=list)  # 该阶段缺少映射数据的代理人名
     unplanned_note: str = ''            # 无可刷条目但存在未纳入计划的需求时的说明
+    priority_order: int = 0
 
 
 @dataclass

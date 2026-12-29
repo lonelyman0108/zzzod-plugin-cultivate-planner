@@ -563,15 +563,15 @@ class _StagePoolScheduler:
             ),
         )
         for item, route in sorted_single:
-            if route is None:
-                owned_unknown = self.owned_map.get(item.item_id, 0)
-                if item.count > owned_unknown:
-                    add_note('含未映射副本的新材料，未纳入计划')
-                continue
-            if route.category == 'special':
-                owned_special = self.owned_map.get(item.item_id, 0)
-                if item.count > owned_special:
-                    add_note('含非副本特殊材料，需通过活动、商店或丽都城募获取')
+            if route is None or route.category == 'special':
+                pool_key = f'nonfarm:{item.item_id}'
+                available = self._get_single_pool(pool_key, item.item_id, item.name)
+                self.single_pool[pool_key] = max(0, available - item.count)
+                if item.count > available:
+                    add_note(
+                        '含未映射副本的新材料，未纳入计划'
+                        if route is None else '含非副本特殊材料，需通过活动、商店或丽都城募获取'
+                    )
                 continue
             if item.not_opened:
                 add_note('含未开放材料，未纳入计划')
@@ -1140,16 +1140,13 @@ class CultivateCalculator:
 
     # ─── 按养成阶段（阶段顺序可调）────────────────────────────────────
 
-    def _split_response_by_phase(
-        self,
-        resp: AvatarCalcResponse,
-        opts: PlannerOptions,
-    ) -> dict[str, list[MaterialItem]]:
+    @staticmethod
+    def _split_response_by_phase(resp: AvatarCalcResponse) -> dict[str, list[MaterialItem]]:
         """把单个代理人的三组消耗按阶段拆分（不重算消耗公式，仅按来源字段归类）。"""
         return {
-            PHASE_AVATAR_KEY: list(resp.avatar_consume),
-            PHASE_SKILL_KEY: list(resp.skill_consume),
-            PHASE_WEAPON_KEY: list(resp.weapon_consume),
+            PHASE_AVATAR_KEY: resp.avatar_consume,
+            PHASE_SKILL_KEY: resp.skill_consume,
+            PHASE_WEAPON_KEY: resp.weapon_consume,
         }
 
     def _phase_demand_stats(
@@ -1158,6 +1155,8 @@ class CultivateCalculator:
         opts: PlannerOptions,
     ) -> tuple[bool, list[str]]:
         """判断阶段有效需求（选项生效后）并返回未纳入计划的资源说明。"""
+        if opts.include_agent_exp and opts.include_weapon_exp and opts.include_denny:
+            return any(item.count > 0 for item in phase_items), []
         has_demand = False
         notes: list[str] = []
         for mat in phase_items:
@@ -1203,53 +1202,46 @@ class CultivateCalculator:
         deep_policy = 'all' if resolved_deep_scope == DeepPursuitScope.ALL_AGENTS else 'none'
         daily = max(1, opts.daily_stamina)
 
-        ordered = list(calc_responses)
-
-        # 每个代理人的分阶段材料、有效需求与结构化缺失数据
-        per_agent_phase_items: list[tuple[AvatarCalcResponse, dict[str, list[MaterialItem]]]] = []
-        phase_agents: dict[str, set[int]] = {key: set() for key in PHASE_LABELS}
-        phase_missing: dict[str, list[str]] = {key: [] for key in PHASE_LABELS}
-        for resp in ordered:
-            split = self._split_response_by_phase(resp, opts)
-            per_agent_phase_items.append((resp, split))
-            name = (resp.avatar_name or '').strip() or f'代理人#{resp.avatar_id}'
-            for phase_key, items in split.items():
-                has_demand, _ = self._phase_demand_stats(items, opts)
-                if has_demand:
-                    phase_agents[phase_key].add(resp.avatar_id)
-            for issue in resp.cost_issues:
-                if issue.phase_key in phase_missing and issue.avatar_name and issue.avatar_name not in phase_missing[issue.phase_key]:
-                    phase_missing[issue.phase_key].append(issue.avatar_name)
-                elif issue.phase_key in phase_missing and not issue.avatar_name and name not in phase_missing[issue.phase_key]:
-                    phase_missing[issue.phase_key].append(name)
+        per_agent_phase_items = [(resp, self._split_response_by_phase(resp)) for resp in calc_responses]
 
         cumulative_stamina = 0
-        used_deferred_warnings: list[str] = []
         global_seq = 0
         used_stage_keys: set[str] = set()
         for order, phase_key in enumerate(PHASE_BY_ORDER[opts.phase_order], start=1):
             phase_label = PHASE_LABELS[phase_key]
+            phase_agents: set[int] = set()
+            missing_agents: list[str] = []
             phase_notes: list[str] = []
             phase_stamina = 0
             phase_deferred_denny = 0
             phase_deferred_agent_exp = 0
             phase_deferred_weapon_exp = 0
             phase_hard_fulfilled = True
+            phase_fulfilled = True
             rank = 0
 
-            for resp, split in per_agent_phase_items:
-                items = split.get(phase_key, [])
+            for priority_order, (resp, split) in enumerate(per_agent_phase_items, start=1):
+                avatar_id = resp.avatar_id
+                avatar_name = (resp.avatar_name or '').strip() or f'代理人#{avatar_id}'
+                missing_name = next(
+                    (issue.avatar_name or avatar_name for issue in resp.cost_issues if issue.phase_key == phase_key),
+                    '',
+                )
+                if missing_name and missing_name not in missing_agents:
+                    missing_agents.append(missing_name)
+                items = split[phase_key]
                 has_demand, item_notes = self._phase_demand_stats(items, opts)
                 for note in item_notes:
                     if note not in phase_notes:
                         phase_notes.append(note)
+                    if note not in summary.warnings:
+                        summary.warnings.append(note)
                 if not has_demand:
                     continue
 
+                phase_agents.add(avatar_id)
                 rank += 1
                 global_seq += 1
-                avatar_id = resp.avatar_id
-                avatar_name = (resp.avatar_name or '').strip() or f'代理人#{avatar_id}'
                 stage_key = f'{phase_key}:agent:{avatar_id}'
                 if stage_key in used_stage_keys:
                     stage_key = f'{stage_key}:{global_seq}'
@@ -1257,11 +1249,11 @@ class CultivateCalculator:
                 stage_ctx = _StageContext(
                     stage_order=global_seq,
                     stage_key=stage_key,
-                    stage_label=f'#{rank} {avatar_name}',
+                    stage_label=f'#{priority_order} {avatar_name}',
                     avatar_id=avatar_id,
                     avatar_name=avatar_name,
                 )
-                need_by_id, meta_by_id = merge_material_lists(items)
+                need_by_id, meta_by_id = merge_material_lists((items,))
                 outcome = scheduler.plan_stage(
                     stage_ctx,
                     need_by_id,
@@ -1274,6 +1266,8 @@ class CultivateCalculator:
                 for note in outcome.unplanned_notes:
                     if note not in phase_notes:
                         phase_notes.append(note)
+                fulfilled = outcome.already_fulfilled and not outcome.unplanned_notes and not missing_name
+                phase_fulfilled = phase_fulfilled and fulfilled
                 if not outcome.hard_material_fulfilled:
                     phase_hard_fulfilled = False
                 phase_stamina += outcome.stamina
@@ -1285,6 +1279,7 @@ class CultivateCalculator:
                 summary.phase_avatar_stages.append(
                     AgentPlanStage(
                         order=rank,
+                        priority_order=priority_order,
                         stage_key=stage_key,
                         avatar_id=avatar_id,
                         avatar_name=avatar_name,
@@ -1295,19 +1290,14 @@ class CultivateCalculator:
                         deferred_denny_lack=outcome.deferred_denny_lack,
                         deferred_agent_exp_lack=outcome.deferred_agent_exp_lack,
                         deferred_weapon_exp_lack=outcome.deferred_weapon_exp_lack,
-                        already_fulfilled=outcome.already_fulfilled,
+                        already_fulfilled=fulfilled,
                         hard_material_fulfilled=outcome.hard_material_fulfilled,
                         stage_label=stage_ctx.stage_label,
                         phase_key=phase_key,
+                        unplanned_note='；'.join(outcome.unplanned_notes),
+                        missing_agents=[missing_name] if missing_name else [],
                     )
                 )
-
-            # 阶段内“有目标需求的去重人数”按选项生效后、扣库存前统计
-            agent_count = len(phase_agents.get(phase_key, set()))
-            notes = list(phase_notes)
-            for note in notes:
-                if note.startswith('已关闭') and note not in used_deferred_warnings:
-                    used_deferred_warnings.append(note)
 
             summary.agent_stages.append(
                 AgentPlanStage(
@@ -1322,20 +1312,17 @@ class CultivateCalculator:
                     deferred_denny_lack=phase_deferred_denny,
                     deferred_agent_exp_lack=phase_deferred_agent_exp,
                     deferred_weapon_exp_lack=phase_deferred_weapon_exp,
-                    already_fulfilled=(agent_count == 0),
+                    already_fulfilled=phase_fulfilled and not missing_agents and not phase_notes,
                     hard_material_fulfilled=phase_hard_fulfilled,
                     stage_label=phase_label,
                     phase_key=phase_key,
-                    agent_count=agent_count,
-                    missing_agents=list(phase_missing.get(phase_key, [])),
-                    unplanned_note='；'.join(notes),
+                    agent_count=len(phase_agents),
+                    missing_agents=missing_agents,
+                    unplanned_note='；'.join(phase_notes),
                 )
             )
 
         scheduler.finish_deferred()
-        for note in used_deferred_warnings:
-            if note not in summary.warnings:
-                summary.warnings.append(note)
 
     def _finalize_summary(self, summary: PlanCalculationSummary, opts: PlannerOptions) -> None:
         summary.charge_plan_entries.sort(

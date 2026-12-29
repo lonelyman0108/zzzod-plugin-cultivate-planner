@@ -18,6 +18,10 @@ import argparse
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cultivate_planner.core.snapshot import CultivateSnapshot
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -29,17 +33,16 @@ for _candidate in (
         sys.path.insert(0, str(_candidate))
         break
 
-from one_dragon.utils import os_utils
-from zzz_od.application.charge_plan.charge_plan_config import ChargePlanConfig
-from zzz_od.application.notorious_hunt.notorious_hunt_config import NotoriousHuntConfig
-from zzz_od.game_data.compendium import CompendiumService
-
-from cultivate_planner import const
-from cultivate_planner.config import CultivatePlannerConfig
-from cultivate_planner.core.snapshot import CultivateSnapshot
-
 
 def build_fake_ctx(work_dir: Path) -> SimpleNamespace:
+    from one_dragon.utils import os_utils
+    from zzz_od.application.charge_plan.charge_plan_config import ChargePlanConfig
+    from zzz_od.application.notorious_hunt.notorious_hunt_config import NotoriousHuntConfig
+    from zzz_od.game_data.compendium import CompendiumService
+
+    from cultivate_planner import const
+    from cultivate_planner.config import CultivatePlannerConfig
+
     cs = CompendiumService()
     cs.reload()
 
@@ -72,6 +75,8 @@ def build_fake_ctx(work_dir: Path) -> SimpleNamespace:
 
 
 def build_demo_snapshot() -> CultivateSnapshot:
+    from cultivate_planner.core.snapshot import CultivateSnapshot
+
     return CultivateSnapshot.from_dict(
         {
             'schema': 'cultivate_snapshot_v1',
@@ -219,6 +224,7 @@ def main() -> int:
     from qfluentwidgets import Theme, setTheme
 
     from cultivate_planner.core.models import PlanScheduleMode
+    from cultivate_planner.core.snapshot import CultivateSnapshot
     from cultivate_planner.ui.planner_interface import CultivatePlannerInterface
 
     app = QApplication(sys.argv)
@@ -332,7 +338,7 @@ def main() -> int:
             pix.save(str(out_path))
             print(f'已导出截图：{out_path}')
 
-            if key == 'targets' and args.schedule == 'sequential':
+            if key == 'targets' and args.schedule in ('sequential', 'phase'):
                 iface._on_target_filter_clicked('enabled')
                 _flush(260)
                 pq_path = out_dir / '1b_priority_queue.png'

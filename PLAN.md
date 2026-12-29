@@ -122,9 +122,9 @@
   - **写入与回读**：沿用上游 `written_charge_plan_ids / written_notorious_hunt_ids` 持久化映射并按 `plan_id` 精确直查；`_match_entries` 在映射长度与条目数不一致时全部判未匹配（不回退签名匹配），无映射时兼容旧签名匹配；换序导致指纹变化后旧映射不再加载；
   - **界面**：`STAGED_SCHEDULE_MODES` 分段展示，下拉显示「按养成阶段（阶段与角色顺序可调）」，新增 `PlanPhaseStrip` 阶段摘要条、`_build_phase_stage_header` 阶段分组头与 `_build_phase_avatar_stage_header` 阶段内角色段头（阶段兜底保留三个阶段头，按「阶段 → 角色顺位 #1/#2」两级分组）；新增 `PhaseOrderEditor` 阶段顺序卡片编辑器（点选任意两张卡片交换位置）；阶段模式复用「培养顺位」摘要条与拖拽工作台（与顺位模式共享顺位）；设置页与快捷行提供阶段丁尼下拉并双向同步；
   - **验收与测试**：A01 三人样例阶段汇总 2940/11100/1440、人数 2/3/1、阶段内角色段随顺位排序；A02 阶段内按角色顺位结转余料；A03 跟随阶段与全局沉底的丁尼结转；A04 阶段顺序（6 种排列、技能优先/音擎优先、音擎材料始终留在音擎阶段）与禁用音擎培养；A05 全局沉底与合并总算在全部策略组合下实际卡数与总电量守恒；A06 周本共享额度与深度追猎范围；A07 空/部分/免费周本/已齐/仅沉底丁尼状态；A08 核心映射缺失告警与补齐后消除；A09 配置默认值/校验/持久化/旧配置兼容；A10 同签名跨阶段写入回读按 `plan_id` 不串段且手动计划隔离；A11 换序后旧进度失效直至重新同步；A12 1140×760 / 1008×680 三模式四页无横向溢出；A13 阶段内共享库存分配随角色顺位变化；界面覆盖阶段模式顺位工作台调整、角色段头顺序与重启恢复。旧模式 5 组选项冻结基线 `tests/fixtures/legacy_schedule_baseline.json` 保持一致；
-  - 单测共 **84 项**（含上游既有全部测试与阶段模式/A13 新增用例；本地 83 passed + 1 上游既有布局断言字体环境失败），`scripts/preview_ui.py --schedule` 新增 `phase`；阶段顺序由下拉改为点选两张卡片交换的 `PhaseOrderEditor`；「音擎经验提前」选项经评估收益有限已移除（音擎经验、改装组件、突破丁尼统一留在音擎阶段）。
+  - **复核修复**：阶段内角色按全队培养顺位显示编号，特殊材料与未映射材料按顺位扣减共享库存，区分材料已齐、数据缺失和未纳入计划。阶段摘要和分组头按同一规则合并周本与深度追猎的重叠场次，筛选明细不改变整段进度；修复窄窗口下进度条占宽。`scripts/preview_ui.py --schedule phase` 可同时导出顺位工作台预览。音擎经验、改装组件、突破丁尼统一留在音擎阶段。
 - [ ] 将仓库同步至 Windows 端 OneDragon `plugins/.dev/zzzod-plugin-cultivate-planner/`
 - [ ] 验收 Windows OneDragon 主窗口插件发现、设置页滑入/DPI 排版、写入计划后切回「体力计划 / 恶名狩猎」即时生效及热重载稳定性
 
-**验证结果**：双端（插件浅/深双主题演示快照顺位/合并/养成阶段模式视觉验收）与全拆卡策略总电量守恒通过；`pytest -q tests`（83 passed + 1 failed：`test_host_default_window_populated_layout_zero_overflow` 为上游基线在本地字体环境既有的 123>108 断言失败，CI 通过）、`ruff check cultivate_planner tests`、`node --check` 全部通过。
+**验证结果**：Windows 离线环境下 `pytest -q tests` 全部 86 项通过，覆盖旧模式冻结基线、阶段排程、写入回读和窄窗口布局；`ruff check cultivate_planner scripts tests` 与采集脚本 `node --check` 通过。使用演示快照导出 `1008×680` 浅色和深色阶段模式预览，未连接真实游戏账号。
 **阻塞项**：待同步至 Windows 端 OneDragon 实机验收 GUI 集成与热重载

@@ -1071,6 +1071,8 @@ def test_phase_schedule_three_agent_example_follows_priority_order() -> None:
     assert [s.total_stamina for s in reverse.phase_avatar_stages] != [
         s.total_stamina for s in forward.phase_avatar_stages
     ]
+    assert [segment.priority_order for segment in reverse.phase_avatar_stages] == [2, 3, 1, 2, 3, 3]
+    assert reverse.phase_avatar_stages[-1].stage_label.startswith('#3 ')
 
     # 逐人核对：乙按 30→50 计经验、丙 60 级无升级/突破消耗（仅技能与核心）
     avatar_map = {a.avatar_id: a for a in snap.avatars}
@@ -1464,6 +1466,29 @@ def test_phase_shared_weekly_quota_and_deep_pursuit_scope() -> None:
         skill_stage = summary.agent_stages[1]
         assert skill_stage.agent_count == 2
         assert skill_stage.already_fulfilled is False
+
+def test_phase_nonfarm_inventory_is_shared_across_agents_and_phases() -> None:
+    calc = CultivateCalculator()
+    cage = MaterialItem(item_id=100941, name='「仓鼠笼」访问器', count=1)
+    unknown = MaterialItem(item_id=998877, name='未收录的材料', count=1)
+    responses = [
+        AvatarCalcResponse(avatar_id=1001, avatar_consume=[unknown], skill_consume=[cage]),
+        AvatarCalcResponse(avatar_id=1002, skill_consume=[cage, unknown]),
+    ]
+    summary = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+        extra_owned_overrides={cage.item_id: 1, unknown.item_id: 1},
+    )
+    avatar, skill, _ = summary.agent_stages
+    assert avatar.already_fulfilled and not avatar.unplanned_note
+    assert not skill.already_fulfilled
+    assert '特殊材料' in skill.unplanned_note and '未映射' in skill.unplanned_note
+    assert summary.phase_avatar_stages[1].already_fulfilled
+    assert not summary.phase_avatar_stages[2].already_fulfilled
+    assert summary.special_materials[0].lack == summary.unmapped_materials[0].lack == 1
+    assert not summary.charge_plan_entries and not summary.notorious_hunt_entries
+
 
 def test_phase_role_priority_controls_shared_inventory_allocation() -> None:
     """A13：阶段内按培养顺位扣共享库存；库存只够第一位时，换序决定谁需要刷本。"""

@@ -597,6 +597,7 @@ def test_phase_empty_partial_free_hunt_and_deferred_denny_states() -> None:
     assert all(m.lack == 0 for m in full.material_lines)
     assert [s.agent_count for s in full.agent_stages] == [0, 1, 0]
     assert all(s.total_stamina == 0 for s in full.agent_stages)
+    assert all(stage.already_fulfilled for stage in full.agent_stages)
 
     # 5) 仅沉底丁尼：其余全部备齐但丁尼为 0，丁尼只在末尾沉底段出现一次
     no_denny = _phase_single_agent_snapshot(
@@ -619,6 +620,7 @@ def test_phase_empty_partial_free_hunt_and_deferred_denny_states() -> None:
     assert all(e.mission_name == '赏金专项' and e.material_label == '丁尼' for e in sunk.charge_plan_entries)
     assert all(s.total_stamina == 0 for s in sunk.agent_stages)
     assert sunk.agent_stages[1].deferred_denny_lack == 1_775_000
+    assert not sunk.agent_stages[1].already_fulfilled
     assert sunk.agent_stages[1].agent_count == 1
     assert sunk.total_stamina > 0
     assert sunk.notorious_hunt_entries == []

@@ -1623,6 +1623,7 @@ class PlanProgressCell(QWidget):
 
         self._bar = QProgressBar(self)
         self._bar.setObjectName('plannerRowProgressBar')
+        self._bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._bar.setRange(0, 1000)
         self._bar.setValue(round(ratio * 1000))
         self._bar.setTextVisible(False)
