@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         绝区零 OneDragon 养成材料快照采集器
 // @namespace    https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
-// @version      0.5.1
-// @description  在绝区零官方养成指南页采集已拥有代理人练度、官网推荐技能目标、音擎和背包库存，支持按需加选未拥有及预告代理人并增量补采核心材料，生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
+// @version      0.5.6
+// @description  在绝区零官方养成指南页同步代理人练度、官网推荐技能和音擎。手动勾选需要采集材料的代理人，按账号和区服记住选择，支持增量补采并导出 OneDragon 养成快照。
 // @author       lonelyman0108
 // @license      MIT
 // @homepageURL  https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
@@ -592,13 +592,14 @@
   const MAX_CONSECUTIVE_FAILURES = 3;
 
   const state = {
-    extraKey: '',
+    selectionQuery: '',
     avatars: [],
     weapons: [],
     weaponMap: new Map(),
     hasReadOnce: false,
     rosterQuery: '',
     extraIds: new Set(),
+    excludedIds: new Set(),
     materialCache: createMaterialCache(),
     probeCount: 0,
     filterMode: 'unlocked', // unlocked | S | A | unmaxed | locked
@@ -609,7 +610,7 @@
     stage1State: 'pending', // pending | active | done | stopped | error
     stage1Detail: '等待开始采集',
     stage2State: 'pending', // pending | active | done | stopped | error
-    stage2Detail: '读取完成后自动执行，亦可先加选未拥有',
+    stage2Detail: '仅查询勾选代理人的材料',
     progressPct: 0,
     progressText: '',
     probingAvatarId: 0,
@@ -1719,7 +1720,7 @@
                 </div>
                 <div class="od-stage-body">
                   <div class="od-stage-name">采集核心映射与库存</div>
-                  <div class="od-stage-detail" id="od-stage2-detail">读取完成后自动执行，亦可先加选未拥有</div>
+                  <div class="od-stage-detail" id="od-stage2-detail">仅查询勾选代理人的材料</div>
                 </div>
               </div>
             </div>
@@ -1733,7 +1734,7 @@
               <span class="od-relay-num" id="od-collect-num">1</span>
               <span class="od-relay-text">
                 <span class="od-relay-main" id="od-collect-label">采集快照数据</span>
-                <span class="od-relay-sub" id="od-collect-sub">自动读取练度并采集材料</span>
+                <span class="od-relay-sub" id="od-collect-sub">读取练度，按已保存的选择采集</span>
               </span>
               <span class="od-relay-icon" id="od-collect-icon">${ICONS.collect}</span>
             </button>
@@ -1747,7 +1748,7 @@
             </button>
 
             <button class="od-btn od-btn-aux-full" type="button" id="od-roster-btn">
-              ${ICONS.database}<span id="od-roster-label">先读名单 / 加选未拥有</span>
+              ${ICONS.database}<span id="od-roster-label">配置采集范围</span>
             </button>
 
             <button class="od-relay-btn" type="button" id="od-copy-btn" disabled>
@@ -1806,7 +1807,7 @@
             <div class="od-empty-state">
               <span class="od-empty-icon">${ICONS.database}</span>
               <div class="od-empty-title">尚未采集代理人数据</div>
-              <div class="od-empty-sub">点击左侧步骤 1「采集快照数据」直接采集，或点击「先读名单 / 加选未拥有」勾选未拥有及预告代理人后再采集。</div>
+              <div class="od-empty-sub">点击「配置采集范围」勾选代理人，或直接按上次选择采集。首次默认勾选所有已拥有代理人。</div>
             </div>
           </div>
         </main>
@@ -1881,12 +1882,12 @@
       return `uid=${encodeURIComponent(role.uid)}&region=${encodeURIComponent(role.region)}`;
     }
 
-    function saveExtraIds() {
+    function saveIds(key, ids) {
       try {
-        if (state.extraIds.size) {
-          localStorage.setItem(state.extraKey, JSON.stringify([...state.extraIds]));
+        if (ids.size) {
+          localStorage.setItem(key, JSON.stringify([...ids]));
         } else {
-          localStorage.removeItem(state.extraKey);
+          localStorage.removeItem(key);
         }
         return true;
       } catch {
@@ -1894,24 +1895,36 @@
       }
     }
 
-    function restoreExtraIds(role, locked) {
-      const key = `od:zzz:extra-avatars:v1:${roleQuery(role)}`;
-      if (state.extraKey !== key) {
-        state.extraKey = key;
-        state.extraIds.clear();
-        try {
-          const saved = JSON.parse(localStorage.getItem(key) || '[]');
-          if (Array.isArray(saved)) state.extraIds = new Set(saved.filter(Number.isSafeInteger));
-        } catch {
-          return;
+    function selectionKey(owned) {
+      return `od:zzz:${owned ? 'excluded' : 'extra'}-avatars:v1:${state.selectionQuery}`;
+    }
+
+    function restoreSelection(query) {
+      const changed = state.selectionQuery !== query;
+      state.selectionQuery = query;
+      // 已拥有只记取消项，新获得的代理人默认勾选。未拥有沿用原来的加选记录。
+      for (const [owned, ids] of [[true, state.excludedIds], [false, state.extraIds]]) {
+        const key = selectionKey(owned);
+        if (changed) {
+          ids.clear();
+          try {
+            const saved = JSON.parse(localStorage.getItem(key) || '[]');
+            if (Array.isArray(saved)) {
+              for (const id of saved) if (Number.isSafeInteger(id)) ids.add(id);
+            }
+          } catch {
+            // 浏览器禁用存储或数据损坏时仍可在当前页面手动选择。
+          }
         }
+        const available = new Set(state.avatars.filter(av => av.unlocked === owned).map(av => av.avatar_id));
+        const previousSize = ids.size;
+        for (const id of ids) if (!available.has(id)) ids.delete(id);
+        if (previousSize !== ids.size) saveIds(key, ids);
       }
-      const available = new Set(locked.map(avatar => avatar.avatar_id));
-      const previousSize = state.extraIds.size;
-      for (const id of state.extraIds) {
-        if (!available.has(id)) state.extraIds.delete(id);
-      }
-      if (previousSize !== state.extraIds.size) saveExtraIds();
+    }
+
+    function isSelected(av) {
+      return av.unlocked ? !state.excludedIds.has(av.avatar_id) : state.extraIds.has(av.avatar_id);
     }
 
     async function readBasicEntries(query, cachedList) {
@@ -1939,7 +1952,7 @@
 
     function getTargetAvatars() {
       const extras = state.avatars.filter((avatar) => !avatar.unlocked && state.extraIds.has(avatar.avatar_id));
-      return [...getUnlockedAvatars(), ...extras];
+      return [...getUnlockedAvatars().filter(isSelected), ...extras];
     }
 
     function getPendingTargets() {
@@ -1967,35 +1980,35 @@
     }
 
     function prepareSelection() {
-      const owned = getUnlockedAvatars().length;
-      state.probeCount = owned + state.extraIds.size;
+      state.probeCount = getTargetAvatars().length;
+      const owned = state.probeCount - state.extraIds.size;
       syncProbedIdsFromCache();
       const pendingCount = getPendingTargets().length;
       const reusedCount = Math.max(0, state.probeCount - pendingCount);
       state.stage2State = 'pending';
-      if (reusedCount > 0 && pendingCount > 0) {
-        state.stage2Detail = `已拥有 ${owned} + 加选 ${state.extraIds.size}（补采 ${pendingCount} 位）`;
-      } else if (reusedCount > 0 && pendingCount === 0 && hasCachedInventory()) {
-        state.stage2Detail = `已拥有 ${owned} + 加选 ${state.extraIds.size}（已缓存，可直接更新）`;
-      } else {
-        state.stage2Detail = `已拥有 ${owned} 位 + 加选 ${state.extraIds.size} 位`;
-      }
+      state.stage2Detail = `已选 ${owned} 位 + 加选 ${state.extraIds.size} 位`;
+      if (reusedCount) state.stage2Detail += ` · 复用 ${reusedCount} 位`;
       state.progressPct = 15;
     }
 
     function syncExtraTools() {
-      extraTools.hidden = state.filterMode !== 'locked' || !state.rosterQuery;
-      extraCount.textContent = `已加选 ${state.extraIds.size} 位`;
-      extraAll.disabled = state.running || !getVisibleAvatars().length;
-      extraClear.disabled = state.running || !state.extraIds.size;
+      const locked = state.filterMode === 'locked';
+      const visible = getVisibleAvatars();
+      const selected = new Set(getTargetAvatars().map(av => av.avatar_id));
+      extraTools.hidden = !state.rosterQuery;
+      extraCount.textContent = locked ? `已加选 ${state.extraIds.size} 位`
+        : `已选 ${selected.size - state.extraIds.size} / ${getUnlockedAvatars().length} 位`;
+      extraAll.disabled = state.running || visible.every(isSelected);
+      extraClear.textContent = locked ? '清空加选' : '取消勾选当前列表';
+      extraClear.disabled = state.running || (locked ? !state.extraIds.size : !visible.some(isSelected));
       listEl.querySelectorAll('input[data-extra-id]').forEach(input => {
         input.disabled = state.running;
-        input.checked = state.extraIds.has(Number(input.dataset.extraId));
+        input.checked = selected.has(Number(input.dataset.extraId));
       });
     }
 
-    function selectionChanged() {
-      const saved = saveExtraIds();
+    function selectionChanged(owned) {
+      const saved = saveIds(selectionKey(owned), owned ? state.excludedIds : state.extraIds);
       const hadSnapshot = Boolean(state.lastJson);
       resetSnapshot({ clearCache: false });
       prepareSelection();
@@ -2003,7 +2016,7 @@
         renderAvatarList();
       } else {
         for (const avatar of state.avatars) {
-          if (!avatar.unlocked) updateCardProbeStateInPlace(avatar.avatar_id);
+          if (avatar.unlocked === owned) updateCardProbeStateInPlace(avatar.avatar_id);
         }
       }
       syncRelayButtons();
@@ -2121,9 +2134,9 @@
           collectBtn.classList.add('is-primary');
           collectNumEl.textContent = '1';
           collectLabelEl.textContent = '采集快照数据';
-          collectSubEl.textContent = '自动读取练度并采集材料';
+          collectSubEl.textContent = '读取练度，按已保存的选择采集';
           collectIconEl.innerHTML = ICONS.collect;
-          rosterLabelEl.textContent = '先读名单 / 加选未拥有';
+          rosterLabelEl.textContent = '配置采集范围';
         }
       }
 
@@ -2289,7 +2302,7 @@
           <div class="od-empty-state">
             <span class="od-empty-icon">${ICONS.database}</span>
             <div class="od-empty-title">${state.running ? '正在读取代理人名单…' : '尚未采集代理人数据'}</div>
-            <div class="od-empty-sub">点击左侧步骤 1「采集快照数据」直接采集，或点击「先读名单 / 加选未拥有」勾选未拥有及预告代理人后再采集。</div>
+            <div class="od-empty-sub">点击「配置采集范围」勾选代理人，或直接按上次选择采集。首次默认勾选所有已拥有代理人。</div>
           </div>
         `;
         return;
@@ -2396,10 +2409,10 @@
         card.innerHTML = `
           <div class="od-av-row1">
             <div class="od-av-ident">
-              ${av.unlocked ? '' : `<label class="od-extra-choice">
+              <label class="od-extra-choice" title="仅勾选的代理人会查询材料，取消后仍保留练度">
                 <input type="checkbox" data-extra-id="${av.avatar_id}" aria-label="采集${escapeHtml(av.name)}"
-                  ${state.extraIds.has(av.avatar_id) ? 'checked' : ''} ${state.running ? 'disabled' : ''}>采集
-              </label>`}
+                  ${isSelected(av) ? 'checked' : ''} ${state.running ? 'disabled' : ''}>采集
+              </label>
               <span class="od-badge ${rarityCls}">${escapeHtml(av.rarity || '?')}</span>
               <span class="od-av-name">${escapeHtml(av.name)}</span>
               ${metaHtml}
@@ -2448,26 +2461,30 @@
       }
     });
 
+    function setSelection(avatars, checked) {
+      if (state.running || !state.rosterQuery || !avatars.length) return;
+      const owned = avatars[0].unlocked;
+      const ids = owned ? state.excludedIds : state.extraIds;
+      const before = ids.size;
+      for (const av of avatars) {
+        if (owned ? !checked : checked) ids.add(av.avatar_id);
+        else ids.delete(av.avatar_id);
+      }
+      if (ids.size !== before) selectionChanged(owned);
+    }
+
     listEl.addEventListener('change', event => {
       const input = event.target;
       if (state.running || !input.dataset.extraId) return;
-      const id = Number(input.dataset.extraId);
-      if (input.checked) state.extraIds.add(id);
-      else state.extraIds.delete(id);
-      selectionChanged();
+      const av = state.avatars.find(a => a.avatar_id === Number(input.dataset.extraId));
+      if (av) setSelection([av], input.checked);
     });
 
-    extraAll.addEventListener('click', () => {
-      if (state.running || state.filterMode !== 'locked') return;
-      const previousSize = state.extraIds.size;
-      for (const avatar of getVisibleAvatars()) state.extraIds.add(avatar.avatar_id);
-      if (previousSize !== state.extraIds.size) selectionChanged();
-    });
+    extraAll.addEventListener('click', () => setSelection(getVisibleAvatars(), true));
 
     extraClear.addEventListener('click', () => {
-      if (state.running || !state.extraIds.size) return;
-      state.extraIds.clear();
-      selectionChanged();
+      const avatars = state.filterMode === 'locked' ? state.avatars.filter(av => !av.unlocked) : getVisibleAvatars();
+      setSelection(avatars, false);
     });
 
     sortBtn.addEventListener('click', () => {
@@ -2495,14 +2512,12 @@
         if (shouldCollectOnly) {
           await collectMaterials();
         } else if (shouldReadOnly) {
-          await readRoster({ switchToLocked: true });
+          await readRoster({ confirmSelection: true });
         } else {
-          await readRoster({ switchToLocked: false });
+          await readRoster({ confirmSelection: false });
           if (!state.abortRequested && state.rosterQuery) {
             if (state.probeCount === 0) {
-              const hasLocked = state.avatars.some((avatar) => !avatar.unlocked);
-              if (hasLocked) state.filterMode = 'locked';
-              setStatus('暂无已拥有的代理人，请在「未拥有」中勾选需要采集的代理人。', 'warn');
+              setStatus('当前未勾选任何代理人。请在右侧选择需要采集材料的代理人。');
             } else {
               renderAvatarList();
               await collectMaterials();
@@ -2528,9 +2543,13 @@
     }
 
     collectBtn.addEventListener('click', () => runWorkflow('auto'));
-    rosterBtn.addEventListener('click', () => runWorkflow('roster'));
+    rosterBtn.addEventListener('click', () => {
+      if (state.running) return;
+      state.filterMode = 'unlocked';
+      return runWorkflow('roster');
+    });
 
-    async function readRoster({ switchToLocked = true } = {}) {
+    async function readRoster({ confirmSelection = true } = {}) {
       state.rosterQuery = '';
       state.avatars = [];
       state.weapons = [];
@@ -2543,7 +2562,7 @@
       state.stage1State = 'active';
       state.stage1Detail = '正在识别账号并读取代理人列表...';
       state.stage2State = 'pending';
-      state.stage2Detail = switchToLocked ? '确认采集范围后开始' : '读取完成后自动衔接执行';
+      state.stage2Detail = confirmSelection ? '确认采集范围后开始' : '读取完成后自动衔接执行';
       state.progressPct = 4;
       state.progressText = '阶段 1/2';
       syncRelayButtons();
@@ -2653,13 +2672,10 @@
         state.hasReadOnce = true;
 
         const locked = avatars.filter(avatar => !avatar.unlocked);
-        restoreExtraIds(role, locked);
+        restoreSelection(q);
         state.rosterQuery = q;
-        if (switchToLocked) {
-          state.filterMode = locked.length ? 'locked' : 'unlocked';
-        } else if (state.filterMode === 'locked' && !locked.length) {
-          state.filterMode = 'unlocked';
-        }
+        if (!unlockedIds.length) state.filterMode = 'locked';
+        else if (!locked.length && state.filterMode === 'locked') state.filterMode = 'unlocked';
         searchEl.value = '';
         searchClearBtn.classList.remove('show');
         listEl.scrollTop = 0;
@@ -2670,11 +2686,10 @@
         state.stage1State = 'done';
         state.stage1Detail = `已拥有 ${unlockedIds.length} 位 · 未拥有 ${locked.length} 位`;
         prepareSelection();
-        if (switchToLocked) {
-          const hint = state.extraIds.size
-            ? `已恢复上次加选的 ${state.extraIds.size} 位代理人。`
-            : locked.length ? '可在「未拥有」中加选，留空则只采集已拥有。' : '已拥有全部代理人。';
-          setStatus(`${hint}确认后点击「开始采集材料」。`);
+        if (confirmSelection) {
+          const hint = state.excludedIds.size ? `已跳过 ${state.excludedIds.size} 位。` : '';
+          const next = state.probeCount ? '确认后点击「开始采集材料」。' : '请至少勾选一位代理人。';
+          setStatus(`${hint}只查询勾选角色的材料，所有已拥有角色仍会同步练度。${next}`);
         }
       } finally {
         if (!state.rosterQuery) rolePill.textContent = '未读取账号';
@@ -2697,7 +2712,7 @@
         const role = await resolveRole();
         const q = roleQuery(role);
         if (q !== state.rosterQuery) {
-          await readRoster({ switchToLocked: true });
+          await readRoster({ confirmSelection: true });
           if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
           return;
         }
@@ -2705,9 +2720,8 @@
         const issues = [];
 
         if (targets.length === 0) {
-          state.stage2State = 'error';
-          state.stage2Detail = '暂无可采集的代理人';
-          setStatus('暂无已拥有的代理人，请在「未拥有」中勾选需要采集的代理人。', 'warn');
+          prepareSelection();
+          setStatus('当前未勾选任何代理人。请在右侧选择需要采集材料的代理人。');
           return;
         }
 
@@ -2728,7 +2742,7 @@
         for (let i = 0; i < pendingExtraDetails.length && !state.abortRequested; i += 10) {
           const roleBefore = await resolveRole();
           if (roleQuery(roleBefore) !== state.rosterQuery) {
-            await readRoster({ switchToLocked: true });
+            await readRoster({ confirmSelection: true });
             if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
             return;
           }
@@ -2753,7 +2767,7 @@
           }
           const roleAfter = await resolveRole();
           if (roleQuery(roleAfter) !== state.rosterQuery) {
-            await readRoster({ switchToLocked: true });
+            await readRoster({ confirmSelection: true });
             if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
             return;
           }

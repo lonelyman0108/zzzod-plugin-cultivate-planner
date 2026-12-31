@@ -186,14 +186,90 @@ test('默认单次点击直接串联读取名单并只采集已拥有角色，�
   assert.equal(snapshot.avatars.length, 4);
   assert.deepEqual(Object.keys(snapshot.avatar_materials), ['101']);
   assert.equal(counter, '已采 1 / 1');
-  assert.equal(ui.get('#od-extra-tools').hidden, true);
+  assert.equal(ui.get('#od-extra-tools').hidden, false);
+  assert.equal(ui.get('#od-extra-count').textContent, '已选 1 / 1 位');
   assert.equal(ui.get('#od-copy-btn').disabled, false);
   assert.equal(ui.get('#od-collect-label').textContent, '重新采集数据');
 });
 
-test('先读名单自动展示未拥有且确认前不查材料，完成后增删加选支持增量补采与零请求更新', async () => {
+test('手动配置时默认展示已拥有，取消采集只跳过材料，刷新和重新采集均记住选择', async () => {
+  const storage = new Map();
+  const ui = setup(0, { acquired: true, storage, detailById: { 101: { avatar: { level: 60 } } } });
+  assert.equal(ui.get('#od-roster-label').textContent, '配置采集范围');
+  await ui.readRoster();
+  const cards = ui.get('#od-zzz-list').children.at(-1).children;
+  assert.equal(cards.length, 2);
+  assert.ok(cards.every(card => card.innerHTML.includes('checked')));
+  ui.toggle(101, false);
+  assert.equal(ui.get('#od-extra-count').textContent, '已选 1 / 2 位');
+  assert.equal(ui.get('#od-probe-counter').textContent, '待采集 1 位');
+  const { snapshot, calls } = await ui.collect();
+  assert.deepEqual(ui.detailCalls, [[102, 101]]);
+  assert.deepEqual(calls.map(c => c.avatar_id), [102]);
+  assert.deepEqual(snapshot.selected_avatar_ids, [102]);
+  assert.deepEqual(Object.keys(snapshot.avatar_materials), ['102']);
+  assert.equal(snapshot.avatars.length, 4);
+  assert.equal(snapshot.avatars.find(av => av.avatar_id === 101).level, 60);
+  await ui.collect();
+  assert.deepEqual(calls.map(c => c.avatar_id), [102, 102]);
+  const refreshed = setup(0, { acquired: true, storage });
+  const again = await refreshed.collect();
+  assert.deepEqual(again.calls.map(c => c.avatar_id), [102]);
+  refreshed.toggle(101, true);
+  assert.equal(refreshed.get('#od-copy-btn').disabled, true);
+  assert.equal(refreshed.get('#od-collect-label').textContent, '补采新增材料');
+  const added = await refreshed.collect();
+  assert.deepEqual(added.calls.map(c => c.avatar_id), [102, 101]);
+  assert.equal(storage.size, 0);
+  refreshed.toggle(102, false);
+  const reduced = await refreshed.collect();
+  assert.deepEqual(reduced.calls.map(c => c.avatar_id), [102, 101]);
+  assert.deepEqual(Object.keys(reduced.snapshot.avatar_materials), ['101']);
+});
+
+test('全部取消后不请求材料，仍可单独加选未拥有，换账号和区服不沿用取消记录', async () => {
+  const storage = new Map();
+  const ui = setup(0, { storage });
+  await ui.readRoster();
+  ui.get('#od-extra-clear').click();
+  assert.equal(ui.get('#od-collect-btn').disabled, true);
+  assert.equal(ui.get('#od-copy-btn').disabled, true);
+  const next = setup(0, { storage });
+  await next.clickMain();
+  assert.equal(next.calls.length, 0);
+  assert.match(next.get('#od-status-text').textContent, /未勾选/);
+  await next.showLocked();
+  next.toggle(103, true);
+  const onlyExtra = await next.collect();
+  assert.deepEqual(onlyExtra.calls.map(c => c.avatar_id), [103]);
+  assert.deepEqual(onlyExtra.snapshot.selected_avatar_ids, []);
+  for (const other of [{ uid: '87654321' }, { region: 'other' }]) {
+    const result = await setup(0, { storage, ...other }).collect();
+    assert.deepEqual(result.calls.map(c => c.avatar_id), [101]);
+  }
+  const acquired = await setup(0, { storage, acquired: true }).collect();
+  assert.deepEqual(acquired.calls.map(c => c.avatar_id), [102, 103]);
+});
+
+test('已拥有批量操作只影响当前搜索结果，未拥有加选独立保存', async () => {
+  const ui = setup(0, { acquired: true });
+  await ui.showLocked();
+  ui.toggle(104, true);
+  await ui.showUnlocked();
+  ui.get('#od-search').value = '已有';
+  ui.get('#od-search').input();
+  ui.get('#od-extra-clear').click();
+  const filtered = await ui.collect();
+  assert.deepEqual(filtered.calls.map(c => c.avatar_id), [102, 104]);
+  ui.get('#od-extra-all').click();
+  const restored = await ui.collect();
+  assert.deepEqual(restored.calls.map(c => c.avatar_id), [102, 104, 101]);
+});
+
+test('先读名单后加选未拥有，确认前不查材料，完成后增删加选支持增量补采与零请求更新', async () => {
   const ui = setup();
   await ui.readRoster();
+  await ui.showLocked();
   assert.equal(ui.get('#od-extra-tools').hidden, false);
   assert.equal(ui.get('#od-collect-num').textContent, '1');
   assert.equal(ui.get('#od-copy-num').textContent, '2');
@@ -203,7 +279,7 @@ test('先读名单自动展示未拥有且确认前不查材料，完成后增�
   ui.toggle(103, true);
   ui.toggle(103, false);
   assert.equal(ui.calls.length, 0);
-  assert.equal(ui.get('#od-stage2-detail').textContent, '已拥有 1 位 + 加选 1 位');
+  assert.equal(ui.get('#od-stage2-detail').textContent, '已选 1 位 + 加选 1 位');
   assert.match(ui.get('#od-collect-sub').textContent, /共 2 位/);
 
   const { snapshot, calls, counter } = await ui.collect();
@@ -243,6 +319,7 @@ test('先读名单自动展示未拥有且确认前不查材料，完成后增�
 test('未拥有按编号倒序，切换方向不影响已拥有的等级排序或采集范围', async () => {
   const ui = setup();
   await ui.readRoster();
+  await ui.showLocked();
   const sort = ui.get('#od-sort-btn');
   const list = ui.get('#od-zzz-list');
   const visibleIds = () => list.children.at(-1).children.map(card => Number(card.dataset.avatarId));
@@ -283,6 +360,7 @@ test('完成后点击重新读取名单停在待确认范围，点击重新采�
 test('阶段之间切换账号时先更新名单，等待新账号确认', async () => {
   const ui = setup();
   await ui.readRoster();
+  await ui.showLocked();
   ui.toggle(102, true);
   ui.role.game_uid = '98765432';
   await ui.clickMain();
