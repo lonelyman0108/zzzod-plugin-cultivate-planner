@@ -2062,6 +2062,46 @@ def test_phase_progress_counts_deep_pursuit_once(tmp_path: Path, monkeypatch) ->
         app.processEvents()
 
 
+def test_narrow_window_preserves_full_status_and_header_actions(tmp_path: Path, monkeypatch) -> None:
+    """超长状态只能压缩自身的显示，不应挤出按钮或丢失原文。"""
+    from PySide6.QtWidgets import QLabel, QScrollArea
+
+    app, iface, _configs = _build_headless_interface(tmp_path, monkeypatch)
+    try:
+        iface.resize(1008, 680)
+        iface.show()
+        app.processEvents()
+        snap = _make_three_agent_shared_dungeon_snapshot()
+        snap.role.nickname = '长昵称测试' * 20
+        iface.import_snapshot(snap)
+        app.processEvents()
+        assert snap.role.nickname in iface.status_badge.text()
+        assert not any(w.isVisible() for w in iface.inventory_strip.findChildren(QLabel, 'plannerInvHint'))
+        outer = next(
+            area for area in iface.findChildren(QScrollArea)
+            if area.widget() and area.widget().isAncestorOf(iface.status_badge)
+        )
+        assert outer.horizontalScrollBar().maximum() == 0
+        assert iface.status_badge.width() < iface.status_badge.sizeHint().width()
+        assert iface.status_badge.toolTip() == iface.status_badge.text()
+        for btn in (iface.paste_import_btn, iface.manual_import_btn, iface.write_plan_btn):
+            assert btn.isVisible() and btn.width() >= btn.minimumSizeHint().width()
+            assert btn.geometry().right() < btn.parentWidget().width()
+
+        iface.pivot.setCurrentItem('settings')
+        iface.stack.setCurrentIndex(3)
+        badge = iface.card_split_status_badge
+        full_text = badge.text() * 6
+        badge.setText(full_text)
+        app.processEvents()
+        assert badge.isVisible() and 0 < badge.width() < badge.sizeHint().width()
+        assert badge.text() == badge.toolTip() == full_text
+        assert outer.horizontalScrollBar().maximum() == 0
+    finally:
+        iface.close()
+        app.processEvents()
+
+
 def test_layout_no_horizontal_overflow_at_common_window_sizes_all_modes(
     tmp_path: Path, monkeypatch
 ) -> None:

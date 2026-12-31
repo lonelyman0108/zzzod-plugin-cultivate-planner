@@ -234,6 +234,29 @@ class BadgeLabel(QLabel):
         )
 
 
+class ElidedBadgeLabel(BadgeLabel):
+    """窄窗口下优先保留状态首尾，完整内容仍可通过 text() 和悬停提示获取。"""
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setToolTip(text)
+
+    def paintEvent(self, event) -> None:
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, rect.width())
+        if text == self.text():
+            super().paintEvent(event)
+            return
+        # 只绘制原有徽章边框与背景，避免 QLabel 先绘制一遍未省略的文本。
+        QFrame.paintEvent(self, event)
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(rect, int(self.alignment()), text)
+
+
 class KpiCard(QFrame):
     """顶部 KPI 指标卡：左侧 3px 语义强调色条 + 图标 + 标题 + 大号加粗数字 + 清晰副标。"""
 
@@ -378,6 +401,7 @@ class InventoryStrip(QFrame):
             item = self._layout.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
 
     def set_empty_hint(self, text: str) -> None:
