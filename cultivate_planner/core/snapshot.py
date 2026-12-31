@@ -65,6 +65,16 @@ class CultivateSnapshot:
     def name_to_id(self) -> dict[str, int]:
         return {normalize_material_name(name): iid for iid, name in self.item_names.items() if name}
 
+    def has_complete_core_mapping(self, avatar_id: int) -> bool:
+        """判断指定代理人是否同时具备完整的高维数据与周本核心材料映射。"""
+        bm = self.avatar_materials.get(avatar_id)
+        return bool(bm and bm.is_complete)
+
+    @property
+    def complete_mapped_avatar_ids(self) -> set[int]:
+        """返回快照中核心材料映射（高维数据 + 周本）均完整的代理人 ID 集合。"""
+        return {aid for aid, bm in self.avatar_materials.items() if bm.is_complete}
+
     def to_dict(self) -> dict[str, Any]:
         return {
             'schema': SNAPSHOT_SCHEMA,

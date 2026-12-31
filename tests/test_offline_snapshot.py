@@ -456,6 +456,35 @@ def test_plan_from_snapshot_sequential_populates_avatar_names_and_stages() -> No
     ]
 
 
+def test_partial_core_mapping_is_not_counted_as_complete() -> None:
+    """仅含专业挑战或仅含周本材料的半映射条目不视为完整核心映射。"""
+    snap = CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'avatars': [
+                {'avatar_id': 101, 'name': '完整', 'unlocked': True},
+                {'avatar_id': 102, 'name': '缺周本', 'unlocked': False},
+                {'avatar_id': 103, 'name': '缺专业', 'unlocked': False},
+                {'avatar_id': 104, 'name': '全缺', 'unlocked': False},
+            ],
+            'avatar_materials': {
+                '101': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '浊纹晶质'},
+                '102': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': ''},
+                '103': {'expert_name': '', 'weekly_name': '浊纹晶质'},
+            },
+        }
+    )
+
+    assert snap.avatar_materials[101].is_complete is True
+    assert snap.avatar_materials[102].is_complete is False
+    assert snap.avatar_materials[103].is_complete is False
+    assert snap.has_complete_core_mapping(101) is True
+    assert snap.has_complete_core_mapping(102) is False
+    assert snap.has_complete_core_mapping(103) is False
+    assert snap.has_complete_core_mapping(104) is False
+    assert snap.complete_mapped_avatar_ids == {101}
+
+
 # ─── 按养成阶段 A07–A08：空/部分/已齐/仅免费周本/仅沉底丁尼、缺失数据恢复 ────
 
 

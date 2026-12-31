@@ -207,6 +207,11 @@ class AvatarBossMaterials:
     cert_names: tuple[str, str, str] | None = None
     chip_names: tuple[str, str, str] | None = None
 
+    @property
+    def is_complete(self) -> bool:
+        """高维数据与周本核心材料名称是否均已采集完整。"""
+        return bool(self.expert_name and self.weekly_name)
+
 
 def _synthetic_id(name: str, known_name_to_id: dict[str, int]) -> int:
     norm = normalize_material_name(name)

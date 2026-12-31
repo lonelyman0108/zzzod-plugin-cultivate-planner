@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         绝区零 OneDragon 养成材料快照采集器
 // @namespace    https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
-// @version      0.4.0
-// @description  在绝区零官方养成指南页采集全部代理人练度、专属音擎（含仓库未装备）与背包库存，生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
+// @version      0.5.0
+// @description  在绝区零官方养成指南页采集已拥有代理人练度、音擎和背包库存，支持按需加选未拥有及预告代理人并增量补采核心材料，生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
 // @author       lonelyman0108
 // @license      MIT
 // @homepageURL  https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
@@ -89,6 +89,13 @@
     itemList: null,
   };
 
+  function rememberList(rawUrl, data) {
+    const params = new URL(rawUrl, location.href).searchParams;
+    const entry = { uid: params.get('uid'), region: params.get('region'), data };
+    if (rawUrl.includes('avatar_basic_list')) captured.basicList = entry;
+    if (rawUrl.includes('item_list')) captured.itemList = entry;
+  }
+
   function captureFromUrlAndHeaders(rawUrl, headerObj) {
     try {
       const u = new URL(rawUrl, location.href);
@@ -140,8 +147,7 @@
           try {
             res.clone().json().then((body) => {
               if (body && body.retcode === 0 && body.data) {
-                if (url.includes('avatar_basic_list')) captured.basicList = body.data;
-                if (url.includes('item_list')) captured.itemList = body.data;
+                rememberList(url, body.data);
               }
             }).catch(() => {});
           } catch (_) {}
@@ -172,8 +178,7 @@
         try {
           const body = JSON.parse(this.responseText);
           if (body && body.retcode === 0 && body.data) {
-            if (this.__odUrl.includes('avatar_basic_list')) captured.basicList = body.data;
-            if (this.__odUrl.includes('item_list')) captured.itemList = body.data;
+            rememberList(this.__odUrl, body.data);
           }
         } catch (_) {}
       });
@@ -369,13 +374,15 @@
       if (!resp.ok) throw new Error(`HTTP ${resp.status} (${url})`);
       const json = await resp.json();
       if (json.retcode !== 0) {
-        if (json.retcode === 10035 || json.retcode === 10041) {
+        if (json.retcode === 10035 || json.retcode === 10041 || json.retcode === 1034) {
           throw new Error(`触发风控校验（retcode=${json.retcode}）：请在当前官方页面打开任意代理人详情完成加载后重试。`);
         }
-        if (json.retcode === -100) {
-          throw new Error('登录状态已失效（-100）：请在当前官方页面重新登录。');
+        if (json.retcode === -100 || json.retcode === 10001 || json.retcode === -10001) {
+          throw new Error(`登录状态已失效（retcode=${json.retcode}）：请在当前官方页面重新登录。`);
         }
-        throw new Error(`接口返回异常（retcode=${json.retcode}）：${json.message || '未知错误'}`);
+        const error = new Error(`接口返回异常（retcode=${json.retcode}）：${json.message || '未知错误'}`);
+        error.retcode = json.retcode;
+        throw error;
       }
       return json.data;
     } finally {
@@ -422,6 +429,25 @@
       throw new Error('尚未识别到游戏 UID 与区服：请确认当前网页已登录绝区零账号，并打开任意代理人详情后重试。');
     }
     return roleInfo;
+  }
+
+  function avatarSummary(entry, detail) {
+    const base = entry.avatar;
+    const avatar = detail?.avatar || base;
+    return {
+      avatar_id: Number(base.id),
+      name: String(avatar.name_mi18n || base.name_mi18n || `#${base.id}`),
+      full_name: String(avatar.full_name_mi18n || base.full_name_mi18n || ''),
+      rarity: String(avatar.rarity || base.rarity || ''),
+      element_type: Number(avatar.element_type || base.element_type || 0),
+      profession: Number(avatar.avatar_profession || base.avatar_profession || 0),
+      unlocked: Boolean(entry.unlocked),
+      is_teaser: Boolean(entry.is_teaser || base.is_teaser),
+      level: Number(avatar.level || 0),
+      promotes: Number(avatar.promotes || 1),
+      rank: Number(avatar.rank || 0),
+      signature_weapon_id: Number(avatar.signature_weapon_id || base.signature_weapon_id || 0),
+    };
   }
 
   function classifyCoreMaterials(skillConsume) {
@@ -494,20 +520,38 @@
 
   // ─── 浮窗状态与 UI（方案 C：宽版左右双栏浮窗）────────────────
 
+  function createMaterialCache() {
+    return {
+      query: '',
+      inventory: {},
+      itemNames: {},
+      inventoryByName: {},
+      avatarMaterials: {},
+      completeIds: new Set(),
+    };
+  }
+
+  const MAX_CONSECUTIVE_FAILURES = 3;
+
   const state = {
-    role: null,
+    extraKey: '',
     avatars: [],
     weapons: [],
     weaponMap: new Map(),
     hasReadOnce: false,
+    rosterQuery: '',
+    extraIds: new Set(),
+    materialCache: createMaterialCache(),
+    probeCount: 0,
     filterMode: 'unlocked', // unlocked | S | A | unmaxed | locked
     sortAsc: false,         // false=等级降序, true=等级升序
+    lockedSortAsc: false,
     running: false,
     abortRequested: false,
-    stage1State: 'pending', // pending | active | done | error
+    stage1State: 'pending', // pending | active | done | stopped | error
     stage1Detail: '等待开始采集',
     stage2State: 'pending', // pending | active | done | stopped | error
-    stage2Detail: '读取完成后自动衔接执行',
+    stage2Detail: '读取完成后自动执行，亦可先加选未拥有',
     progressPct: 0,
     progressText: '',
     probingAvatarId: 0,
@@ -575,6 +619,7 @@
         width: min(860px, calc(100vw - 32px));
         height: min(600px, calc(100vh - 96px));
         z-index: 99999;
+        color-scheme: dark;
         background: #10141e;
         color: #eef3fc;
         border: 1px solid #283247;
@@ -659,10 +704,10 @@
         flex-shrink: 0;
         background: #131825;
         border-right: 1px solid #212b3f;
-        padding: 12px;
+        padding: 10px 12px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 8px;
         overflow-y: auto;
       }
       .od-sidebar::-webkit-scrollbar { width: 5px; }
@@ -680,7 +725,7 @@
         background: #0f1420;
         border: 1px solid #232d42;
         border-radius: 9px;
-        padding: 7px 9px;
+        padding: 6px 9px;
         display: flex;
         flex-direction: column;
         gap: 2px;
@@ -729,10 +774,10 @@
         background: #0f1420;
         border: 1px solid #232d42;
         border-radius: 10px;
-        padding: 10px 11px;
+        padding: 8px 10px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 6px;
       }
       .od-pipeline-head {
         display: flex;
@@ -760,7 +805,7 @@
         align-items: flex-start;
         gap: 9px;
         position: relative;
-        padding-bottom: 9px;
+        padding-bottom: 7px;
       }
       .od-stage-item:last-child {
         padding-bottom: 0;
@@ -873,12 +918,12 @@
         flex-shrink: 0;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 6px;
       }
       .od-relay-btn {
         width: 100%;
-        min-height: 44px;
-        padding: 8px 12px;
+        min-height: 40px;
+        padding: 7px 11px;
         border-radius: 10px;
         border: 1px solid #354361;
         background-color: #1c2437;
@@ -1063,7 +1108,7 @@
       }
       .od-btn-aux-full {
         width: 100%;
-        height: 32px;
+        height: 29px;
         background-color: #161d2c;
         border-color: #2a354d;
         color: #b7c5df;
@@ -1345,7 +1390,26 @@
       }
       .od-av-card.is-s { border-left-color: #e5b93d; }
       .od-av-card.is-a { border-left-color: #a875f5; }
-      .od-av-card.is-locked { opacity: 0.76; }
+      .od-extra-tools, .od-extra-choice {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: #c5d3eb;
+      }
+      .od-extra-tools { flex-wrap: wrap; }
+      .od-extra-tools[hidden] { display: none; }
+      #od-extra-count { margin-right: auto; }
+      .od-extra-choice { cursor: pointer; white-space: nowrap; }
+      .od-extra-choice input {
+        appearance: auto;
+        accent-color: #f8d468;
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        cursor: pointer;
+      }
+      .od-extra-choice:has(input:checked) { color: #f8d468; }
       .od-av-card.is-probing {
         background: #1c2438;
         border-color: rgba(229, 185, 61, 0.72);
@@ -1587,7 +1651,7 @@
                   <span class="od-stage-line"></span>
                 </div>
                 <div class="od-stage-body">
-                  <div class="od-stage-name">读取账号与代理人练度</div>
+                  <div class="od-stage-name">读取代理人名单与练度</div>
                   <div class="od-stage-detail" id="od-stage1-detail">等待开始采集</div>
                 </div>
               </div>
@@ -1596,8 +1660,8 @@
                   <span class="od-stage-dot" id="od-stage2-dot">2</span>
                 </div>
                 <div class="od-stage-body">
-                  <div class="od-stage-name">全量采集核心映射与库存</div>
-                  <div class="od-stage-detail" id="od-stage2-detail">读取完成后自动衔接执行</div>
+                  <div class="od-stage-name">采集核心映射与库存</div>
+                  <div class="od-stage-detail" id="od-stage2-detail">读取完成后自动执行，亦可先加选未拥有</div>
                 </div>
               </div>
             </div>
@@ -1611,7 +1675,7 @@
               <span class="od-relay-num" id="od-collect-num">1</span>
               <span class="od-relay-text">
                 <span class="od-relay-main" id="od-collect-label">采集快照数据</span>
-                <span class="od-relay-sub" id="od-collect-sub">自动串联读取练度与全量采集库存</span>
+                <span class="od-relay-sub" id="od-collect-sub">自动读取练度并采集材料</span>
               </span>
               <span class="od-relay-icon" id="od-collect-icon">${ICONS.collect}</span>
             </button>
@@ -1622,6 +1686,10 @@
                 <span class="od-relay-main">停止采集</span>
                 <span class="od-relay-sub" id="od-stop-sub">等待当前请求结束后汇总已采集数据</span>
               </span>
+            </button>
+
+            <button class="od-btn od-btn-aux-full" type="button" id="od-roster-btn">
+              ${ICONS.database}<span id="od-roster-label">先读名单 / 加选未拥有</span>
             </button>
 
             <button class="od-relay-btn" type="button" id="od-copy-btn" disabled>
@@ -1650,7 +1718,7 @@
               <span class="od-preview-icon">${ICONS.database}</span>
               <span class="od-preview-title" id="od-preview-title">代理人练度一览 · 等待采集账号数据</span>
             </div>
-            <span class="od-readonly-tag" id="od-probe-counter">只读预览</span>
+            <span class="od-readonly-tag" id="od-probe-counter">待采集</span>
           </div>
 
           <div class="od-preview-toolbar">
@@ -1669,13 +1737,18 @@
               </div>
               <button class="od-btn" type="button" id="od-sort-btn">${ICONS.sortDesc}<span>等级降序</span></button>
             </div>
+            <div class="od-extra-tools" id="od-extra-tools" hidden>
+              <span id="od-extra-count" aria-live="polite"></span>
+              <button class="od-pill" type="button" id="od-extra-all">全选当前列表</button>
+              <button class="od-pill" type="button" id="od-extra-clear">清空加选</button>
+            </div>
           </div>
 
           <div id="od-zzz-list">
             <div class="od-empty-state">
               <span class="od-empty-icon">${ICONS.database}</span>
               <div class="od-empty-title">尚未采集代理人数据</div>
-              <div class="od-empty-sub">点击左侧步骤 1「采集快照数据」，自动读取全部代理人练度、专属音擎与背包库存；完成后点击步骤 2「复制快照 JSON」。</div>
+              <div class="od-empty-sub">点击左侧步骤 1「采集快照数据」直接采集，或点击「先读名单 / 加选未拥有」勾选未拥有及预告代理人后再采集。</div>
             </div>
           </div>
         </main>
@@ -1717,6 +1790,8 @@
     const collectIconEl = panel.querySelector('#od-collect-icon');
     const stopBtn = panel.querySelector('#od-stop-btn');
     const stopSubEl = panel.querySelector('#od-stop-sub');
+    const rosterBtn = panel.querySelector('#od-roster-btn');
+    const rosterLabelEl = panel.querySelector('#od-roster-label');
     const copyBtn = panel.querySelector('#od-copy-btn');
     const copyNumEl = panel.querySelector('#od-copy-num');
     const copyLabelEl = panel.querySelector('#od-copy-label');
@@ -1726,6 +1801,10 @@
     const downloadLabelEl = panel.querySelector('#od-download-label');
     const sortBtn = panel.querySelector('#od-sort-btn');
     const filterPillsEl = panel.querySelector('#od-filter-pills');
+    const extraTools = panel.querySelector('#od-extra-tools');
+    const extraCount = panel.querySelector('#od-extra-count');
+    const extraAll = panel.querySelector('#od-extra-all');
+    const extraClear = panel.querySelector('#od-extra-clear');
 
     function setStatus(msg, level = 'idle') {
       statusBar.className = `is-${level}`;
@@ -1738,6 +1817,151 @@
 
     function getUnlockedAvatars() {
       return state.avatars.filter((a) => a.unlocked);
+    }
+
+    function roleQuery(role) {
+      return `uid=${encodeURIComponent(role.uid)}&region=${encodeURIComponent(role.region)}`;
+    }
+
+    function saveExtraIds() {
+      try {
+        if (state.extraIds.size) {
+          localStorage.setItem(state.extraKey, JSON.stringify([...state.extraIds]));
+        } else {
+          localStorage.removeItem(state.extraKey);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function restoreExtraIds(role, locked) {
+      const key = `od:zzz:extra-avatars:v1:${roleQuery(role)}`;
+      if (state.extraKey !== key) {
+        state.extraKey = key;
+        state.extraIds.clear();
+        try {
+          const saved = JSON.parse(localStorage.getItem(key) || '[]');
+          if (Array.isArray(saved)) state.extraIds = new Set(saved.filter(Number.isSafeInteger));
+        } catch {
+          return;
+        }
+      }
+      const available = new Set(locked.map(avatar => avatar.avatar_id));
+      const previousSize = state.extraIds.size;
+      for (const id of state.extraIds) {
+        if (!available.has(id)) state.extraIds.delete(id);
+      }
+      if (previousSize !== state.extraIds.size) saveExtraIds();
+    }
+
+    async function readBasicEntries(query, cachedList) {
+      const data = cachedList || await apiRequest(
+        `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/avatar_basic_list?${query}`
+      );
+      const entries = (data?.list || []).filter(entry => Number(entry?.avatar?.id) > 0);
+      if (!entries.length) throw new Error('官方养成指南未返回代理人列表，请刷新页面后重试。');
+      return entries;
+    }
+
+    function resetSnapshot({ clearCache = false } = {}) {
+      state.lastJson = '';
+      state.lastMeta = null;
+      state.copiedOnce = false;
+      state.probingAvatarId = 0;
+      if (clearCache) {
+        state.materialCache = createMaterialCache();
+        state.probedIds.clear();
+      } else {
+        syncProbedIdsFromCache();
+      }
+      PAGE_WIN.__odLastSnapshotJson = '';
+    }
+
+    function getTargetAvatars() {
+      const extras = state.avatars.filter((avatar) => !avatar.unlocked && state.extraIds.has(avatar.avatar_id));
+      return [...getUnlockedAvatars(), ...extras];
+    }
+
+    function getPendingTargets() {
+      const targets = getTargetAvatars();
+      if (!state.rosterQuery || state.materialCache.query !== state.rosterQuery) return targets;
+      return targets.filter((avatar) => !state.materialCache.completeIds.has(avatar.avatar_id));
+    }
+
+    function hasCachedInventory() {
+      return Boolean(
+        state.rosterQuery
+        && state.materialCache.query === state.rosterQuery
+        && Object.keys(state.materialCache.inventory).length > 0
+      );
+    }
+
+    function syncProbedIdsFromCache() {
+      state.probedIds.clear();
+      if (!state.rosterQuery || state.materialCache.query !== state.rosterQuery) return;
+      for (const avatar of getTargetAvatars()) {
+        if (state.materialCache.completeIds.has(avatar.avatar_id)) {
+          state.probedIds.add(avatar.avatar_id);
+        }
+      }
+    }
+
+    function prepareSelection() {
+      const owned = getUnlockedAvatars().length;
+      state.probeCount = owned + state.extraIds.size;
+      syncProbedIdsFromCache();
+      const pendingCount = getPendingTargets().length;
+      const reusedCount = Math.max(0, state.probeCount - pendingCount);
+      state.stage2State = 'pending';
+      if (reusedCount > 0 && pendingCount > 0) {
+        state.stage2Detail = `已拥有 ${owned} + 加选 ${state.extraIds.size}（补采 ${pendingCount} 位）`;
+      } else if (reusedCount > 0 && pendingCount === 0 && hasCachedInventory()) {
+        state.stage2Detail = `已拥有 ${owned} + 加选 ${state.extraIds.size}（已缓存，可直接更新）`;
+      } else {
+        state.stage2Detail = `已拥有 ${owned} 位 + 加选 ${state.extraIds.size} 位`;
+      }
+      state.progressPct = 15;
+    }
+
+    function syncExtraTools() {
+      extraTools.hidden = state.filterMode !== 'locked' || !state.rosterQuery;
+      extraCount.textContent = `已加选 ${state.extraIds.size} 位`;
+      extraAll.disabled = state.running || !getVisibleAvatars().length;
+      extraClear.disabled = state.running || !state.extraIds.size;
+      listEl.querySelectorAll('input[data-extra-id]').forEach(input => {
+        input.disabled = state.running;
+        input.checked = state.extraIds.has(Number(input.dataset.extraId));
+      });
+    }
+
+    function selectionChanged() {
+      const saved = saveExtraIds();
+      const hadSnapshot = Boolean(state.lastJson);
+      resetSnapshot({ clearCache: false });
+      prepareSelection();
+      if (hadSnapshot) {
+        renderAvatarList();
+      } else {
+        for (const avatar of state.avatars) {
+          if (!avatar.unlocked) updateCardProbeStateInPlace(avatar.avatar_id);
+        }
+      }
+      syncRelayButtons();
+      const pendingCount = getPendingTargets().length;
+      const message = saved ? '已记住本账号的选择' : '浏览器未能保存选择，本次仍可采集';
+      let next = '请至少选择一位代理人。';
+      if (state.probeCount) {
+        if (pendingCount === 0 && hasCachedInventory()) {
+          next = '已采缓存可复用，点击「更新快照数据」即可导出。';
+        } else if (pendingCount < state.probeCount) {
+          next = `点击「补采新增材料」仅需请求新增的 ${pendingCount} 位。`;
+        } else {
+          next = '确认后点击「开始采集材料」。';
+        }
+      }
+      setStatus(`${message}。${next}`, saved ? 'idle' : 'warn');
     }
 
     function syncPipelineUI() {
@@ -1759,57 +1983,89 @@
       } else if (state.lastJson) {
         progressWrap.classList.add('show');
         progressBar.style.width = `${Math.max(0, Math.min(100, state.progressPct))}%`;
-        pipelinePctEl.textContent = state.lastMeta && state.lastMeta.partial ? `${state.progressPct}% · 已停止` : '100% · 已完成';
+        pipelinePctEl.textContent = state.lastMeta && state.lastMeta.partial ? `${state.progressPct}% · 部分完成` : '100% · 已完成';
       } else {
         progressWrap.classList.remove('show');
         progressBar.style.width = '0%';
-        pipelinePctEl.textContent = state.stage1State === 'error' || state.stage2State === 'error' ? '异常中断' : '待开始';
+        if (state.stage1State === 'error' || state.stage2State === 'error') pipelinePctEl.textContent = '异常中断';
+        else if (state.stage1State === 'stopped' || state.stage2State === 'stopped') pipelinePctEl.textContent = '已停止';
+        else pipelinePctEl.textContent = state.rosterQuery ? '待确认范围' : '待开始';
       }
     }
 
     function syncProbeHeaderBadge() {
-      const unlockedCount = getUnlockedAvatars().length;
+      const total = state.probeCount;
       probeCounterEl.classList.remove('is-probing', 'is-complete');
-      if (state.running && state.stage2State === 'active' && unlockedCount > 0) {
+      if (state.running && state.stage2State === 'active' && total > 0) {
         probeCounterEl.classList.add('is-probing');
-        probeCounterEl.textContent = `采集中 ${state.probedIds.size} / ${unlockedCount}`;
-      } else if (!state.running && state.lastJson && unlockedCount > 0) {
+        probeCounterEl.textContent = `采集中 ${state.probedIds.size} / ${total}`;
+      } else if (!state.running && state.lastJson && total > 0) {
         probeCounterEl.classList.add('is-complete');
-        probeCounterEl.textContent = `已采 ${state.probedIds.size} / ${unlockedCount}`;
+        probeCounterEl.textContent = `已采 ${state.probedIds.size} / ${total}`;
       } else {
-        probeCounterEl.textContent = '只读预览';
+        probeCounterEl.textContent = state.rosterQuery ? `待采集 ${total} 位` : '待采集';
       }
     }
 
     function syncRelayButtons() {
       const hasSnapshot = Boolean(state.lastJson);
+      syncExtraTools();
 
       if (state.running) {
         collectBtn.style.display = 'none';
+        rosterBtn.style.display = 'none';
         stopBtn.style.display = 'flex';
         stopBtn.disabled = state.abortRequested;
         stopSubEl.textContent = state.abortRequested
           ? '正在等待当前请求结束并汇总结果...'
-          : '点击后将结束采集并保留已完成部分';
+          : state.stage1State === 'active' ? '停止读取，不生成快照' : '停止并保留已完成部分';
       } else {
         stopBtn.style.display = 'none';
         collectBtn.style.display = 'flex';
+        rosterBtn.style.display = 'inline-flex';
+        rosterBtn.disabled = false;
         collectBtn.disabled = false;
         collectBtn.classList.remove('is-primary', 'is-done');
         if (hasSnapshot) {
           collectBtn.classList.add('is-done');
           collectNumEl.innerHTML = ICONS.stepCheck;
           collectLabelEl.textContent = '重新采集数据';
-          const cnt = getUnlockedAvatars().length;
-          const estSec = cnt > 0 ? Math.max(1, Math.round(cnt * 1.15)) : 0;
-          collectSubEl.textContent = estSec > 0 ? `覆盖 ${cnt} 位已拥有代理人 · 约 ${estSec} 秒` : '重新同步账号练度与背包库存';
+          const estSec = state.probeCount > 0 ? Math.max(1, Math.round(state.probeCount * 1.15)) : 0;
+          collectSubEl.textContent = estSec > 0
+            ? `覆盖采集 ${state.probeCount} 位 · 约 ${estSec} 秒`
+            : '重新同步账号练度与背包库存';
           collectIconEl.innerHTML = ICONS.refresh;
+          rosterLabelEl.textContent = '重新读取名单';
+        } else if (state.rosterQuery) {
+          const pendingCount = getPendingTargets().length;
+          const reusedCount = Math.max(0, state.probeCount - pendingCount);
+          collectBtn.classList.add('is-primary');
+          collectBtn.disabled = !state.probeCount;
+          collectNumEl.textContent = '1';
+          if (!state.probeCount) {
+            collectLabelEl.textContent = '开始采集材料';
+            collectSubEl.textContent = '请先勾选需要采集的代理人';
+          } else if (pendingCount === 0 && hasCachedInventory()) {
+            collectLabelEl.textContent = '更新快照数据';
+            collectSubEl.textContent = `复用已采 ${state.probeCount} 位，无需重新请求`;
+          } else if (reusedCount > 0) {
+            const estSec = Math.max(1, Math.round(pendingCount * 1.15));
+            collectLabelEl.textContent = '补采新增材料';
+            collectSubEl.textContent = `补采 ${pendingCount} 位 · 复用 ${reusedCount} 位 · 约 ${estSec} 秒`;
+          } else {
+            const estSec = Math.max(1, Math.round(state.probeCount * 1.15));
+            collectLabelEl.textContent = '开始采集材料';
+            collectSubEl.textContent = `共 ${state.probeCount} 位 · 约 ${estSec} 秒`;
+          }
+          collectIconEl.innerHTML = ICONS.collect;
+          rosterLabelEl.textContent = '重新读取名单';
         } else {
           collectBtn.classList.add('is-primary');
           collectNumEl.textContent = '1';
           collectLabelEl.textContent = '采集快照数据';
-          collectSubEl.textContent = '自动串联读取练度与全量采集库存';
+          collectSubEl.textContent = '自动读取练度并采集材料';
           collectIconEl.innerHTML = ICONS.collect;
+          rosterLabelEl.textContent = '先读名单 / 加选未拥有';
         }
       }
 
@@ -1868,7 +2124,9 @@
         statSigEl.innerHTML = `<span class="${bagSigCnt > 0 ? 'od-stat-cyan' : ''}">${ownedSigCnt}</span><span class="od-stat-unit">把</span>`;
         statSigSubEl.textContent = bagSigCnt > 0 ? `含仓库未装备 ${bagSigCnt} 把` : '含仓库未装备记录';
         statUnmaxEl.innerHTML = `<span class="${unmaxCnt > 0 ? 'od-stat-amber' : ''}">${unmaxCnt}</span><span class="od-stat-unit">位</span>`;
-        previewTitleEl.textContent = `代理人练度一览 · 共 ${unlocked.length} 位已拥有`;
+        previewTitleEl.textContent = state.filterMode === 'locked' && !state.running && !state.lastJson
+          ? '可加选未拥有代理人（含预告）'
+          : `代理人练度一览 · 共 ${unlocked.length} 位已拥有`;
       } else {
         statOwnedEl.innerHTML = '<span class="od-stat-muted">--</span>';
         statTotalSubEl.textContent = '等待采集';
@@ -1876,7 +2134,7 @@
         statSigEl.innerHTML = '<span class="od-stat-muted">--</span>';
         statSigSubEl.textContent = '含仓库未装备';
         statUnmaxEl.innerHTML = '<span class="od-stat-muted">--</span>';
-        previewTitleEl.textContent = '代理人练度一览 · 等待采集账号数据';
+        previewTitleEl.textContent = '代理人练度一览 · 等待读取名单';
       }
 
       const labels = state.avatars.length > 0
@@ -1926,6 +2184,10 @@
         }
         return true;
       });
+      if (state.filterMode === 'locked') {
+        const direction = state.lockedSortAsc ? 1 : -1;
+        return filtered.sort((left, right) => direction * (left.avatar_id - right.avatar_id));
+      }
       filtered.sort((a, b) => {
         if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
         if (a.level !== b.level) return state.sortAsc ? (a.level - b.level) : (b.level - a.level);
@@ -1954,8 +2216,13 @@
     }
 
     function renderAvatarList() {
+      const locked = state.filterMode === 'locked';
+      const ascending = locked ? state.lockedSortAsc : state.sortAsc;
+      const sortLabel = `${locked ? '编号' : '等级'}${ascending ? '升序' : '降序'}`;
+      sortBtn.innerHTML = `${ascending ? ICONS.sortAsc : ICONS.sortDesc}<span>${sortLabel}</span>`;
       updateSummaryAndCounts();
       syncProbeHeaderBadge();
+      syncExtraTools();
       const visible = getVisibleAvatars();
       listEl.innerHTML = '';
 
@@ -1963,8 +2230,8 @@
         listEl.innerHTML = `
           <div class="od-empty-state">
             <span class="od-empty-icon">${ICONS.database}</span>
-            <div class="od-empty-title">尚未采集代理人数据</div>
-            <div class="od-empty-sub">点击左侧步骤 1「采集快照数据」，自动读取全部代理人练度、专属音擎与背包库存；完成后点击步骤 2「复制快照 JSON」。</div>
+            <div class="od-empty-title">${state.running ? '正在读取代理人名单…' : '尚未采集代理人数据'}</div>
+            <div class="od-empty-sub">点击左侧步骤 1「采集快照数据」直接采集，或点击「先读名单 / 加选未拥有」勾选未拥有及预告代理人后再采集。</div>
           </div>
         `;
         return;
@@ -2061,7 +2328,7 @@
         } else {
           wpHtml = `
             <div class="od-wp-line">
-              <span class="od-wp-extra">${av.is_teaser ? '预告代理人，尚未开放当前账号练度记录' : '尚未获取该代理人，全量采集仅覆盖已拥有代理人'}</span>
+              <span class="od-wp-extra">勾选后采集核心材料与库存，不会自动加入培养计划</span>
             </div>
           `;
         }
@@ -2071,6 +2338,10 @@
         card.innerHTML = `
           <div class="od-av-row1">
             <div class="od-av-ident">
+              ${av.unlocked ? '' : `<label class="od-extra-choice">
+                <input type="checkbox" data-extra-id="${av.avatar_id}" aria-label="采集${escapeHtml(av.name)}"
+                  ${state.extraIds.has(av.avatar_id) ? 'checked' : ''} ${state.running ? 'disabled' : ''}>采集
+              </label>`}
               <span class="od-badge ${rarityCls}">${escapeHtml(av.rarity || '?')}</span>
               <span class="od-av-name">${escapeHtml(av.name)}</span>
               ${metaHtml}
@@ -2108,18 +2379,43 @@
       searchEl.focus();
     });
 
-    filterPillsEl.addEventListener('click', (e) => {
+    filterPillsEl.addEventListener('click', async (e) => {
       const btn = e.target.closest('.od-pill');
       if (!btn || !btn.dataset.filter) return;
       state.filterMode = btn.dataset.filter;
+      listEl.scrollTop = 0;
       renderAvatarList();
+      if (state.filterMode === 'locked' && !state.rosterQuery && state.stage1State !== 'error') {
+        await runWorkflow('roster');
+      }
+    });
+
+    listEl.addEventListener('change', event => {
+      const input = event.target;
+      if (state.running || !input.dataset.extraId) return;
+      const id = Number(input.dataset.extraId);
+      if (input.checked) state.extraIds.add(id);
+      else state.extraIds.delete(id);
+      selectionChanged();
+    });
+
+    extraAll.addEventListener('click', () => {
+      if (state.running || state.filterMode !== 'locked') return;
+      const previousSize = state.extraIds.size;
+      for (const avatar of getVisibleAvatars()) state.extraIds.add(avatar.avatar_id);
+      if (previousSize !== state.extraIds.size) selectionChanged();
+    });
+
+    extraClear.addEventListener('click', () => {
+      if (state.running || !state.extraIds.size) return;
+      state.extraIds.clear();
+      selectionChanged();
     });
 
     sortBtn.addEventListener('click', () => {
-      state.sortAsc = !state.sortAsc;
-      sortBtn.innerHTML = state.sortAsc
-        ? `${ICONS.sortAsc}<span>等级升序</span>`
-        : `${ICONS.sortDesc}<span>等级降序</span>`;
+      if (state.filterMode === 'locked') state.lockedSortAsc = !state.lockedSortAsc;
+      else state.sortAsc = !state.sortAsc;
+      listEl.scrollTop = 0;
       renderAvatarList();
     });
 
@@ -2130,37 +2426,79 @@
       setStatus('正在停止采集，等待当前请求完成后汇总已采集结果...', 'working');
     });
 
-    // ─── 按钮 1：自动串联阶段 1（读取）→ 阶段 2（全量采集） ───
-
-    collectBtn.addEventListener('click', async () => {
+    async function runWorkflow(mode = 'auto') {
       if (state.running) return;
-      const useCapturedCache = !state.hasReadOnce;
+      const shouldCollectOnly = mode === 'collect' || (mode === 'auto' && Boolean(state.rosterQuery && !state.lastJson));
+      const shouldReadOnly = mode === 'roster';
       state.running = true;
       state.abortRequested = false;
-      state.copiedOnce = false;
-      state.lastJson = '';
-      state.lastMeta = null;
-      state.probingAvatarId = 0;
+      resetSnapshot({ clearCache: !shouldCollectOnly });
+      try {
+        if (shouldCollectOnly) {
+          await collectMaterials();
+        } else if (shouldReadOnly) {
+          await readRoster({ switchToLocked: true });
+        } else {
+          await readRoster({ switchToLocked: false });
+          if (!state.abortRequested && state.rosterQuery) {
+            if (state.probeCount === 0) {
+              const hasLocked = state.avatars.some((avatar) => !avatar.unlocked);
+              if (hasLocked) state.filterMode = 'locked';
+              setStatus('暂无已拥有的代理人，请在「未拥有」中勾选需要采集的代理人。', 'warn');
+            } else {
+              renderAvatarList();
+              await collectMaterials();
+            }
+          }
+        }
+      } catch (err) {
+        const reading = state.stage1State === 'active';
+        if (reading) {
+          state.stage1State = 'error';
+          state.stage1Detail = '读取失败';
+        } else {
+          state.stage2State = 'error';
+          state.stage2Detail = '采集异常中断';
+        }
+        setStatus(`${reading ? '读取' : '采集'}失败：${err.message || err}`, 'error');
+      } finally {
+        state.running = false;
+        state.abortRequested = false;
+        syncRelayButtons();
+        renderAvatarList();
+      }
+    }
+
+    collectBtn.addEventListener('click', () => runWorkflow('auto'));
+    rosterBtn.addEventListener('click', () => runWorkflow('roster'));
+
+    async function readRoster({ switchToLocked = true } = {}) {
+      state.rosterQuery = '';
+      state.avatars = [];
+      state.weapons = [];
+      state.weaponMap.clear();
+      state.materialCache = createMaterialCache();
       state.probedIds.clear();
+      state.probeCount = 0;
+      rolePill.textContent = '正在读取账号';
+      rolePill.classList.remove('is-ready');
       state.stage1State = 'active';
       state.stage1Detail = '正在识别账号并读取代理人列表...';
       state.stage2State = 'pending';
-      state.stage2Detail = '读取完成后自动衔接执行';
+      state.stage2Detail = switchToLocked ? '确认采集范围后开始' : '读取完成后自动衔接执行';
       state.progressPct = 4;
       state.progressText = '阶段 1/2';
       syncRelayButtons();
+      renderAvatarList();
 
       try {
         // ── 阶段 1：读取账号、代理人练度与音擎仓库 ──
         setStatus('阶段 1：正在识别绝区零账号并读取全量代理人列表...', 'working');
         const role = await resolveRole();
-        state.role = role;
-        const q = `uid=${encodeURIComponent(role.uid)}&region=${encodeURIComponent(role.region)}`;
-
-        const basicData = (useCapturedCache && captured.basicList) || await apiRequest(
-          `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/avatar_basic_list?${q}`
-        );
-        const basicEntries = (basicData && basicData.list) || [];
+        const q = roleQuery(role);
+        const cachedData = entry => !state.hasReadOnce && entry && roleQuery(entry) === q && entry.data;
+        if (state.abortRequested) return;
+        const basicEntries = await readBasicEntries(q, cachedData(captured.basicList));
         const unlockedIds = basicEntries
           .filter((e) => e.unlocked && e.avatar && e.avatar.id)
           .map((e) => Number(e.avatar.id));
@@ -2196,31 +2534,22 @@
           if (i + 10 < unlockedIds.length && !state.abortRequested) await sleep(350);
         }
 
-        if (state.abortRequested) {
-          state.stage1State = 'stopped';
-          state.stage1Detail = '已在读取阶段停止';
-          state.stage2State = 'pending';
-          state.stage2Detail = '未开始采集';
-          setStatus('已停止采集，未生成快照。', 'warn');
-          return;
-        }
+        if (state.abortRequested) return;
 
         state.stage1Detail = '正在读取音擎目录与仓库记录...';
         state.progressPct = 15;
         syncPipelineUI();
         setStatus('阶段 1：正在读取音擎目录与仓库持有记录...', 'working');
 
-        const itemData = (useCapturedCache && captured.itemList) || await apiRequest(
+        const itemData = cachedData(captured.itemList) || await apiRequest(
           `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/item_list?avatar_id=1011&${q}`
         );
+        if (state.abortRequested) return;
 
         const avatars = [];
         for (const entry of basicEntries) {
-          const baseAv = entry.avatar || {};
-          const aid = Number(baseAv.id || 0);
-          if (!aid) continue;
-          const det = detailMap.get(aid);
-          const av = (det && det.avatar) || baseAv;
+          const det = detailMap.get(Number(entry.avatar.id));
+          const av = det?.avatar || entry.avatar;
           const skills = {};
           for (const sk of av.skills || []) {
             if (sk.skill_type !== undefined && sk.level !== undefined) {
@@ -2229,19 +2558,8 @@
           }
           const wp = det && det.weapon;
           avatars.push({
-            avatar_id: aid,
-            name: String(av.name_mi18n || baseAv.name_mi18n || `#${aid}`),
-            full_name: String(av.full_name_mi18n || baseAv.full_name_mi18n || ''),
-            rarity: String(av.rarity || baseAv.rarity || ''),
-            element_type: Number(av.element_type || baseAv.element_type || 0),
-            profession: Number(av.avatar_profession || baseAv.avatar_profession || 0),
-            unlocked: Boolean(entry.unlocked),
-            is_teaser: Boolean(entry.is_teaser),
-            level: Number(av.level || 0),
-            promotes: Number(av.promotes || 1),
-            rank: Number(av.rank || 0),
+            ...avatarSummary(entry, det),
             skills,
-            signature_weapon_id: Number(av.signature_weapon_id || baseAv.signature_weapon_id || 0),
             equipped_weapon: wp && wp.id
               ? {
                   weapon_id: Number(wp.id),
@@ -2269,30 +2587,74 @@
         state.weaponMap = new Map(state.weapons.map((w) => [w.weapon_id, w]));
         state.hasReadOnce = true;
 
-        const targets = getUnlockedAvatars();
+        const locked = avatars.filter(avatar => !avatar.unlocked);
+        restoreExtraIds(role, locked);
+        state.rosterQuery = q;
+        if (switchToLocked) {
+          state.filterMode = locked.length ? 'locked' : 'unlocked';
+        } else if (state.filterMode === 'locked' && !locked.length) {
+          state.filterMode = 'unlocked';
+        }
+        searchEl.value = '';
+        searchClearBtn.classList.remove('show');
+        listEl.scrollTop = 0;
         const roleName = role.nickname || `UID ${role.uid.slice(-4)}`;
         rolePill.textContent = role.level ? `${roleName} · Lv.${role.level}` : roleName;
         rolePill.classList.add('is-ready');
 
         state.stage1State = 'done';
-        state.stage1Detail = `已读取 ${targets.length} 位代理人 · ${state.weapons.length} 条音擎`;
-        renderAvatarList();
+        state.stage1Detail = `已拥有 ${unlockedIds.length} 位 · 未拥有 ${locked.length} 位`;
+        prepareSelection();
+        if (switchToLocked) {
+          const hint = state.extraIds.size
+            ? `已恢复上次加选的 ${state.extraIds.size} 位代理人。`
+            : locked.length ? '可在「未拥有」中加选，留空则只采集已拥有。' : '已拥有全部代理人。';
+          setStatus(`${hint}确认后点击「开始采集材料」。`);
+        }
+      } finally {
+        if (!state.rosterQuery) rolePill.textContent = '未读取账号';
+        if (state.abortRequested) {
+          state.stage1State = 'stopped';
+          state.stage1Detail = '读取已停止';
+          setStatus('已停止读取，未生成快照。', 'warn');
+        }
+      }
+    }
+
+    async function collectMaterials() {
+      try {
+        state.stage2State = 'active';
+        state.stage2Detail = '正在核对账号与区服...';
+        state.progressPct = 15;
+        state.progressText = '阶段 2/2';
+        syncRelayButtons();
+        setStatus('正在核对账号与区服...', 'working');
+        const role = await resolveRole();
+        const q = roleQuery(role);
+        if (q !== state.rosterQuery) {
+          await readRoster({ switchToLocked: true });
+          if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
+          return;
+        }
+        const targets = getTargetAvatars();
+        const issues = [];
 
         if (targets.length === 0) {
           state.stage2State = 'error';
-          state.stage2Detail = '当前账号无可采集的已拥有代理人';
-          setStatus('读取完成，但当前账号暂无已拥有代理人可供采集。', 'error');
+          state.stage2Detail = '暂无可采集的代理人';
+          setStatus('暂无已拥有的代理人，请在「未拥有」中勾选需要采集的代理人。', 'warn');
           return;
         }
 
-        // ── 阶段 2：全量采集核心材料映射与真实背包库存 ──
-        state.stage2State = 'active';
-        const inventory = {};
-        const itemNames = {};
-        const inventoryByName = {};
-        const avatarMaterials = {};
-        const completedTargets = [];
+        if (state.materialCache.query !== q) {
+          state.materialCache = createMaterialCache();
+          state.materialCache.query = q;
+        }
+        const cache = state.materialCache;
+        syncProbedIdsFromCache();
 
+        const pendingTargets = targets.filter((av) => !cache.completeIds.has(av.avatar_id));
+        const reusedCount = targets.length - pendingTargets.length;
         const builtinNames = {
           '10': '丁尼',
           '300001': '见习调查员记录',
@@ -2304,21 +2666,26 @@
           '100941': '「仓鼠笼」访问器',
         };
 
-        for (let i = 0; i < targets.length; i++) {
+        let consecutiveFailures = 0;
+
+        for (let i = 0; i < pendingTargets.length; i++) {
+          if (i > 0 && !state.abortRequested) await sleep(850 + Math.floor(Math.random() * 350));
           if (state.abortRequested) break;
-          const av = targets[i];
+          const av = pendingTargets[i];
           const prevProbing = state.probingAvatarId;
           state.probingAvatarId = av.avatar_id;
           if (prevProbing) updateCardProbeStateInPlace(prevProbing);
           updateCardProbeStateInPlace(av.avatar_id);
 
-          const pct = Math.min(99, 15 + Math.round(((i + 0.5) / targets.length) * 84));
+          const doneSoFar = reusedCount + i;
+          const pct = Math.min(99, 15 + Math.round(((doneSoFar + 0.5) / targets.length) * 84));
           state.progressPct = pct;
           state.progressText = `${pct}%`;
-          state.stage2Detail = `正在采集 ${i + 1} / ${targets.length} · ${av.name}`;
+          state.stage2Detail = `正在采集 ${doneSoFar + 1} / ${targets.length} · ${av.name}`;
           syncPipelineUI();
           syncProbeHeaderBadge();
-          setStatus(`阶段 2：正在采集 ${i + 1} / ${targets.length} · ${av.name}（${av.rarity} 级 · Lv.${av.level}）的核心材料映射与背包库存...`, 'working');
+          const level = av.unlocked ? `Lv.${av.level}` : (av.is_teaser ? '预告' : '未拥有');
+          setStatus(`阶段 2：正在采集 ${doneSoFar + 1} / ${targets.length} · ${av.name}（${av.rarity} 级 · ${level}）的核心材料映射与背包库存...`, 'working');
 
           // 探针音擎优先选用专属音擎，确保三阶音擎组件库存与代理人特性对齐
           const wpId = av.signature_weapon_id
@@ -2334,7 +2701,8 @@
             skills: [0, 1, 2, 3, 6].map((st) => ({ skill_type: st, init_level: 1, level: 12 }))
               .concat([{ skill_type: 5, init_level: 1, level: 7 }]),
           };
-          if (wpId) {
+          if (av.is_teaser && !av.unlocked) payload.is_teaser = true;
+          if (wpId && (av.unlocked || av.signature_weapon_id)) {
             payload.weapon_info = {
               weapon_id: wpId,
               weapon_init_level: 0,
@@ -2343,32 +2711,47 @@
             };
           }
 
-          const calcData = await apiRequest(
-            `https://${API_HOST_CALC}/event/nap_cultivate_tool/user/avatar_calc?${q}`,
-            'POST',
-            payload,
-            true
-          );
+          let calcData;
+          try {
+            calcData = await apiRequest(
+              `https://${API_HOST_CALC}/event/nap_cultivate_tool/user/avatar_calc?${q}`,
+              'POST',
+              payload,
+              true
+            );
+            consecutiveFailures = 0;
+          } catch (error) {
+            state.probingAvatarId = 0;
+            updateCardProbeStateInPlace(av.avatar_id);
+            issues.push(`${av.name} 采集失败：${error.message}`);
+            if (!error.retcode) break;
+            consecutiveFailures += 1;
+            if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+              issues.push(`连续 ${consecutiveFailures} 次接口异常，已中止后续请求以规避风控`);
+              break;
+            }
+            continue;
+          }
 
           const owns = (calcData && calcData.user_owns_materials) || {};
           for (const [k, v] of Object.entries(owns)) {
-            inventory[String(k)] = Number(v || 0);
+            cache.inventory[String(k)] = Number(v || 0);
           }
           for (const listKey of ['avatar_consume', 'skill_consume', 'weapon_consume', 'need_get']) {
             for (const m of (calcData && calcData[listKey]) || []) {
               if (m && m.id && m.name) {
                 const sid = String(m.id);
                 const cleanName = String(m.name).trim().replace(/:/g, '：');
-                itemNames[sid] = cleanName;
-                if (sid in inventory) {
-                  inventoryByName[cleanName] = inventory[sid];
+                cache.itemNames[sid] = cleanName;
+                if (sid in cache.inventory) {
+                  cache.inventoryByName[cleanName] = cache.inventory[sid];
                 }
               }
             }
           }
           for (const [sid, bname] of Object.entries(builtinNames)) {
-            if (!itemNames[sid]) itemNames[sid] = bname;
-            if (sid in inventory) inventoryByName[bname] = inventory[sid];
+            if (!cache.itemNames[sid]) cache.itemNames[sid] = bname;
+            if (sid in cache.inventory) cache.inventoryByName[bname] = cache.inventory[sid];
           }
 
           // 官方 user_owns_materials 仅返回高阶经验记录，利用探针 consume - need_get 反推含低阶记录的高阶等效库存
@@ -2384,40 +2767,51 @@
               .reduce((acc, m) => acc + Number(m.cnt || 0), 0);
             if (consumed > 0 && needGetMap.has(expId)) {
               const effectiveOwned = Math.max(0, consumed - needGetMap.get(expId));
-              if (effectiveOwned > (inventory[expId] || 0)) {
-                inventory[expId] = effectiveOwned;
-                inventoryByName[expName] = effectiveOwned;
+              if (effectiveOwned > (cache.inventory[expId] || 0)) {
+                cache.inventory[expId] = effectiveOwned;
+                cache.inventoryByName[expName] = effectiveOwned;
               }
             }
           }
 
-          avatarMaterials[String(av.avatar_id)] = classifyCoreMaterials(calcData && calcData.skill_consume);
-          completedTargets.push(av);
-          state.probedIds.add(av.avatar_id);
+          const mapping = classifyCoreMaterials(calcData && calcData.skill_consume);
+          if (mapping.expert_name || mapping.weekly_name) cache.avatarMaterials[String(av.avatar_id)] = mapping;
+          if (mapping.expert_name && mapping.weekly_name) {
+            cache.completeIds.add(av.avatar_id);
+            state.probedIds.add(av.avatar_id);
+          } else {
+            issues.push(`${av.name} 核心材料不完整`);
+          }
           state.probingAvatarId = 0;
           updateCardProbeStateInPlace(av.avatar_id);
 
-          const donePct = Math.min(100, 15 + Math.round(((i + 1) / targets.length) * 85));
+          const donePct = Math.min(100, 15 + Math.round(((doneSoFar + 1) / targets.length) * 85));
           state.progressPct = donePct;
           state.progressText = `${donePct}%`;
           syncPipelineUI();
           syncProbeHeaderBadge();
+        }
 
-          if (i + 1 < targets.length && !state.abortRequested) {
-            await sleep(850 + Math.floor(Math.random() * 350));
+        const targetIdSet = new Set(targets.map((av) => av.avatar_id));
+        const avatarMaterials = {};
+        for (const [aidStr, mapping] of Object.entries(cache.avatarMaterials)) {
+          if (targetIdSet.has(Number(aidStr))) {
+            avatarMaterials[aidStr] = mapping;
           }
         }
+        const completedTargets = targets.filter((av) => cache.completeIds.has(av.avatar_id));
+        const inventory = { ...cache.inventory };
+        const inventoryByName = { ...cache.inventoryByName };
+        const itemNames = { ...cache.itemNames };
+        syncProbedIdsFromCache();
 
-        if (state.probingAvatarId) {
-          const prev = state.probingAvatarId;
-          state.probingAvatarId = 0;
-          updateCardProbeStateInPlace(prev);
-        }
-
-        if (completedTargets.length === 0) {
-          state.stage2State = 'stopped';
-          state.stage2Detail = '已停止采集，未生成快照';
-          setStatus('已停止采集，未生成快照。', 'warn');
+        if (completedTargets.length === 0 && !Object.keys(inventory).length) {
+          state.stage2State = state.abortRequested ? 'stopped' : 'error';
+          state.stage2Detail = '未生成快照';
+          setStatus(
+            issues.slice(-2).join('；') || '已停止采集，未生成快照。',
+            state.abortRequested ? 'warn' : 'error'
+          );
           return;
         }
 
@@ -2434,7 +2828,7 @@
             nickname: role.nickname,
             level: role.level,
           },
-          selected_avatar_ids: completedTargets.map((a) => a.avatar_id),
+          selected_avatar_ids: completedTargets.filter((avatar) => avatar.unlocked).map((avatar) => avatar.avatar_id),
           avatars: state.avatars,
           weapons: state.weapons,
           inventory,
@@ -2445,7 +2839,7 @@
 
         const jsonText = JSON.stringify(snapshot);
         const kb = (jsonText.length / 1024).toFixed(1);
-        const partial = Boolean(state.abortRequested && completedTargets.length < targets.length);
+        const partial = issues.length > 0 || completedTargets.length < targets.length;
         state.lastJson = jsonText;
         state.lastMeta = {
           kb,
@@ -2458,43 +2852,29 @@
 
         if (partial) {
           state.stage2State = 'stopped';
-          state.stage2Detail = `已停止 · 汇总 ${completedTargets.length}/${targets.length} 位映射`;
+          state.stage2Detail = `部分完成 · 汇总 ${completedTargets.length}/${targets.length} 位映射`;
           state.progressPct = Math.round((completedTargets.length / targets.length) * 100);
+          const reason = issues.slice(-2).join('；') || '已停止采集';
           setStatus(
-            `已停止并汇总当前结果（${kb} KB，已采 ${completedTargets.length} / ${targets.length} 位映射、${Object.keys(inventory).length} 项库存）。请点击步骤 2「复制快照 JSON」。`,
+            `${reason}。已采 ${completedTargets.length}/${targets.length} 位映射，可复制当前快照或重新采集。`,
             'warn'
           );
         } else {
           state.stage2State = 'done';
           state.stage2Detail = `已完成 · ${completedTargets.length} 位映射 / ${Object.keys(inventory).length} 项库存`;
           state.progressPct = 100;
+          const reusedHint = reusedCount > 0 && pendingTargets.length === 0
+            ? ' · 复用缓存'
+            : (reusedCount > 0 ? ` · 补采 ${pendingTargets.length} / 复用 ${reusedCount}` : '');
           setStatus(
-            `采集完成（${kb} KB）：含 ${state.avatars.length} 位代理人、${Object.keys(inventory).length} 项库存与 ${completedTargets.length} 位核心材料映射。请点击步骤 2「复制快照 JSON」。`,
+            `采集完成（${kb} KB${reusedHint}）：${state.avatars.length} 位代理人、${Object.keys(inventory).length} 项库存、${completedTargets.length} 位核心映射。请点击步骤 2 复制快照。`,
             'success'
           );
         }
-      } catch (err) {
-        if (state.stage1State === 'active') {
-          state.stage1State = 'error';
-          state.stage1Detail = '读取失败';
-        } else {
-          state.stage2State = 'error';
-          state.stage2Detail = '采集异常中断';
-        }
-        if (state.probingAvatarId) {
-          const prev = state.probingAvatarId;
-          state.probingAvatarId = 0;
-          updateCardProbeStateInPlace(prev);
-        }
-        setStatus(`采集失败：${err.message || err}`, 'error');
       } finally {
-        state.running = false;
-        state.abortRequested = false;
-        syncRelayButtons();
+        state.probingAvatarId = 0;
       }
-    });
-
-    // ─── 按钮 2：复制快照 JSON（独立有效用户手势，支持重复复制） ───
+    }
 
     copyBtn.addEventListener('click', async () => {
       if (state.running || !state.lastJson) return;
@@ -2519,6 +2899,8 @@
       downloadJsonFile(state.lastJson, filename);
       setStatus(`已下载快照文件 ${filename}，可在 OneDragon「养成材料规划」中选择文件导入。`, 'success');
     });
+
+    syncRelayButtons();
   }
 
   if (document.readyState === 'loading') {
