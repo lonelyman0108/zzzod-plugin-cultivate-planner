@@ -527,3 +527,64 @@ def test_all_skipped_and_all_removed_reports_are_distinguished() -> None:
     assert not rep_removed.all_skipped
     assert rep_removed.skipped_entries == 0
     assert rep_removed.missing_entries == 2
+
+def test_same_signature_entries_use_saved_mapping_and_mismatch_never_falls_back() -> None:
+    """阶段模式同签名跨阶段条目按写入映射归属；映射长度不一致时全部未匹配，不回退签名猜配。"""
+    summary = PlanCalculationSummary(
+        charge_plan_entries=[
+            _entry(
+                plan_times=1,
+                card_num='1',
+                stamina_per_run=20,
+                mission_name='赏金专项',
+                stage_key='phase:avatar:agent:1001',
+            ),
+            _entry(
+                plan_times=1,
+                card_num='1',
+                stamina_per_run=20,
+                mission_name='赏金专项',
+                stage_key='phase:skill:agent:1001',
+            ),
+        ],
+        total_stamina=40,
+    )
+    c1 = _live(plan_id='c1', run_times=0, plan_times=1, mission_name='赏金专项', card_num='1')
+    c2 = _live(plan_id='c2', run_times=1, plan_times=1, mission_name='赏金专项', card_num='1')
+    manual = _live(plan_id='manual', run_times=1, plan_times=1, mission_name='赏金专项', card_num='1')
+
+    # 队列重排并混入同名已执行手动计划：按条目下标 → plan_id 直查，不认领手动计划
+    report = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=[manual, c2, c1]),
+        managed_charge_ids=['c1', 'c2'],
+        written_charge_ids=['c1', 'c2'],
+    )
+    assert [(p.matched, p.plan_id, p.executed_runs, p.planned_runs) for p in report.charge] == [
+        (True, 'c1', 0, 1),
+        (True, 'c2', 1, 1),
+    ]
+    assert report.executed_runs == 1
+    assert report.executed_stamina == 20
+    assert all(p.plan_id != 'manual' for p in report.charge)
+
+    # 映射与条目数不一致（归属不明/映射损坏）：全部未匹配，不回退签名去认领同签名计划
+    ambiguous = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=[manual, c1, c2]),
+        managed_charge_ids=['c1', 'c2'],
+        written_charge_ids=['c1'],
+    )
+    assert [p.matched for p in ambiguous.charge] == [False, False]
+    assert ambiguous.tracked_entries == 0
+    assert ambiguous.executed_runs == 0
+
+    # 未保存映射（None）时兼容旧签名多趟匹配
+    legacy = build_plan_progress(
+        summary,
+        charge_config=SimpleNamespace(plan_list=[manual, c1, c2]),
+        managed_charge_ids=['c1', 'c2'],
+    )
+    assert [p.matched for p in legacy.charge] == [True, True]
+    assert {p.plan_id for p in legacy.charge} == {'c1', 'c2'}
+    assert legacy.executed_runs == 1
