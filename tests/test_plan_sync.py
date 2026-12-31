@@ -27,6 +27,8 @@ from cultivate_planner.core.models import (
     CultivateTarget,
     DeepPursuitScope,
     MaterialItem,
+    PhaseDennyPriority,
+    PhaseOrder,
     PlannerOptions,
     PlanScheduleMode,
     PlanWriteMode,
@@ -365,3 +367,302 @@ def test_state_store_snapshot_roundtrip_promotes_bom_and_permission_fallback(tmp
     saved.write_text('{invalid json', encoding='utf-8')
     assert store.load_snapshot(1) is None
     assert 'snapshot_01.json' in store.last_snapshot_error
+
+
+# ─── 按养成阶段：配置持久化(A09)、写入回读防串段(A10)与阶段换序失效(A11) ────
+
+
+def test_config_phase_options_defaults_validation_persistence_and_legacy(tmp_path: Path, monkeypatch) -> None:
+    """A09：阶段偏好默认值/非法值回退/重启恢复，以及旧配置文件无新字段时保留原有设置。"""
+    monkeypatch.setattr(os_utils, 'get_path_under_work_dir', lambda *parts: str(tmp_path.joinpath(*parts)))
+    cfg = CultivatePlannerConfig(instance_idx=93, group_id='one_dragon')
+    assert cfg.phase_order == PhaseOrder.AVATAR_SKILL_WEAPON.value
+    assert cfg.phase_denny_priority == PhaseDennyPriority.FOLLOW_PHASE.value
+    default_opts = cfg.to_planner_options()
+    assert default_opts.schedule_mode == PlanScheduleMode.AGGREGATE
+    assert default_opts.phase_order == PhaseOrder.AVATAR_SKILL_WEAPON
+    assert default_opts.phase_denny_priority == PhaseDennyPriority.FOLLOW_PHASE
+    assert default_opts.resolved_deep_pursuit_scope() == DeepPursuitScope.DISABLED
+
+    cfg.schedule_mode = PlanScheduleMode.PHASE.value
+    cfg.phase_order = PhaseOrder.AVATAR_WEAPON_SKILL.value
+    cfg.phase_denny_priority = PhaseDennyPriority.DENNY_GLOBAL_LAST.value
+    # 顺位模式的偏好同时保留，互不覆盖
+    cfg.common_resource_priority = CommonResourcePriority.FOLLOW_AGENT.value
+    cfg.deep_pursuit_scope = DeepPursuitScope.FIRST_AGENT.value
+    reloaded = CultivatePlannerConfig(instance_idx=93, group_id='one_dragon')
+    assert reloaded.schedule_mode == PlanScheduleMode.PHASE.value
+    assert reloaded.phase_order == PhaseOrder.AVATAR_WEAPON_SKILL.value
+    assert reloaded.phase_denny_priority == PhaseDennyPriority.DENNY_GLOBAL_LAST.value
+    assert reloaded.common_resource_priority == CommonResourcePriority.FOLLOW_AGENT.value
+    assert reloaded.deep_pursuit_scope == DeepPursuitScope.FIRST_AGENT.value
+    phase_opts = reloaded.to_planner_options()
+    assert phase_opts.schedule_mode == PlanScheduleMode.PHASE
+    assert phase_opts.phase_order == PhaseOrder.AVATAR_WEAPON_SKILL
+    assert phase_opts.phase_denny_priority == PhaseDennyPriority.DENNY_GLOBAL_LAST
+    # FIRST_AGENT 在阶段模式按 DISABLED 生效，但配置原值仍保留供切回顺位恢复
+    assert phase_opts.resolved_deep_pursuit_scope() == DeepPursuitScope.DISABLED
+
+    # 其余阶段排列（含技能优先）同样可持久化并在重启后恢复
+    reloaded.phase_order = PhaseOrder.SKILL_AVATAR_WEAPON.value
+    assert reloaded.phase_order == PhaseOrder.SKILL_AVATAR_WEAPON.value
+    skill_cfg = CultivatePlannerConfig(instance_idx=93, group_id='one_dragon')
+    assert skill_cfg.phase_order == PhaseOrder.SKILL_AVATAR_WEAPON.value
+    assert skill_cfg.to_planner_options().phase_order == PhaseOrder.SKILL_AVATAR_WEAPON
+    reloaded.phase_order = PhaseOrder.AVATAR_WEAPON_SKILL.value
+
+    # 非法值回退并写回归一化后的合法值
+    reloaded.phase_order = 'avatar_weapon'
+    assert reloaded.phase_order == PhaseOrder.AVATAR_SKILL_WEAPON.value
+    reloaded.phase_denny_priority = 'denny_and_exp_global_last'
+    assert reloaded.phase_denny_priority == PhaseDennyPriority.FOLLOW_PHASE.value
+    reloaded.schedule_mode = 'bogus_mode'
+    assert reloaded.schedule_mode == PlanScheduleMode.AGGREGATE.value
+    reloaded.update('phase_order', 'bogus_raw')
+    assert reloaded.phase_order == PhaseOrder.AVATAR_SKILL_WEAPON.value
+
+    # 旧配置文件缺少阶段相关字段：读取时使用默认值，原顺位/资源/追猎设置不丢失
+    legacy_path = tmp_path / 'config' / '92' / 'one_dragon' / 'cultivate_planner.yml'
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(
+        'schedule_mode: sequential_agent\n'
+        'common_resource_priority: follow_agent\n'
+        'deep_pursuit_scope: first_agent\n'
+        'include_denny: false\n',
+        encoding='utf-8',
+    )
+    legacy = CultivatePlannerConfig(instance_idx=92, group_id='one_dragon')
+    assert legacy.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT.value
+    assert legacy.common_resource_priority == CommonResourcePriority.FOLLOW_AGENT.value
+    assert legacy.deep_pursuit_scope == DeepPursuitScope.FIRST_AGENT.value
+    assert legacy.include_denny is False
+    assert legacy.phase_order == PhaseOrder.AVATAR_SKILL_WEAPON.value
+    assert legacy.phase_denny_priority == PhaseDennyPriority.FOLLOW_PHASE.value
+    legacy_opts = legacy.to_planner_options()
+    assert legacy_opts.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT
+    assert legacy_opts.resolved_deep_pursuit_scope() == DeepPursuitScope.FIRST_AGENT
+
+
+def test_phase_same_signature_denny_write_mapping_reload_and_manual_isolation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A10：写入两段同签名丁尼计划，只执行其一；重排并重启回读后不串段、不计手动计划。"""
+    from cultivate_planner.bridge.plan_progress import build_plan_progress
+
+    ctx = _make_fake_ctx()
+    monkeypatch.setattr(os_utils, 'get_path_under_work_dir', lambda *parts: str(tmp_path.joinpath(*parts)))
+    charge_cfg = ChargePlanConfig(instance_idx=95, group_id='one_dragon')
+    hunt_cfg = NotoriousHuntConfig(instance_idx=95, group_id='one_dragon')
+
+    calc = CultivateCalculator()
+    responses = [
+        AvatarCalcResponse(
+            avatar_id=1001,
+            avatar_name='甲',
+            avatar_consume=[MaterialItem(item_id=10, name='丁尼', count=30_000)],
+            user_owns_materials={10: 10_000},
+        ),
+        AvatarCalcResponse(
+            avatar_id=1001,
+            avatar_name='甲',
+            skill_consume=[MaterialItem(item_id=10, name='丁尼', count=15_000)],
+            weapon_consume=[MaterialItem(item_id=10, name='丁尼', count=15_000)],
+            user_owns_materials={10: 10_000},
+        ),
+    ]
+    summary = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.PHASE,
+            phase_denny_priority=PhaseDennyPriority.FOLLOW_PHASE,
+        ),
+    )
+    entries = summary.charge_plan_entries
+    assert [e.stage_key for e in entries] == ['phase:avatar:agent:1001', 'phase:skill:agent:1001']
+    def signature(e):
+        return (e.category_name, e.mission_type_name, e.mission_name, e.card_num, e.plan_times)
+
+    assert signature(entries[0]) == signature(entries[1])  # 仅 stage_key 不同：签名完全相同
+
+    sync1 = apply_plan_summary(
+        summary,
+        charge_cfg,
+        hunt_cfg,
+        sync_opts=PlanSyncOptions(write_mode=PlanWriteMode.MANAGED_REPLACE),
+        ctx=ctx,
+    )
+    assert sync1.skipped_invalid == []
+    assert sync1.charge_plan_written == 2
+    assert len(sync1.charge_entry_plan_ids) == 2
+    assert all(sync1.charge_entry_plan_ids)
+    assert len(set(sync1.charge_entry_plan_ids)) == 2
+    assert [p.plan_id for p in charge_cfg.plan_list] == sync1.charge_entry_plan_ids
+    assert sync1.hunt_entry_plan_ids == []
+
+    # 只执行第二条（技能阶段），并混入一条同名且已执行的手动计划
+    second_pid = sync1.charge_entry_plan_ids[1]
+    target_item = next(p for p in charge_cfg.plan_list if p.plan_id == second_pid)
+    target_item.run_times = target_item.plan_times
+    manual = ChargePlanItem(
+        tab_name='训练',
+        category_name='实战模拟室',
+        mission_type_name='基础材料',
+        mission_name='赏金专项',
+        plan_times=1,
+        card_num='1',
+        run_times=1,
+    )
+    charge_cfg.add_plan(manual)
+    charge_cfg.save()
+
+    # 保存映射并模拟重启：重新从磁盘加载配置与状态
+    store = PlannerStateStore(tmp_path / 'plugin_data')
+    state = InstancePlannerState(
+        managed_charge_plan_ids=sync1.new_managed_charge_plan_ids,
+        written_charge_plan_ids=sync1.charge_entry_plan_ids,
+    )
+    store.save(5, state)
+    reloaded_charge = ChargePlanConfig(instance_idx=95, group_id='one_dragon')
+    reloaded_hunt = NotoriousHuntConfig(instance_idx=95, group_id='one_dragon')
+    reloaded_state = store.load(5)
+    assert reloaded_state.written_charge_plan_ids == sync1.charge_entry_plan_ids
+    assert any(p.plan_id == manual.plan_id for p in reloaded_charge.plan_list)
+
+    # 队列重排（倒序）后回读：按 plan_id 直查，不串段、不重复、不统计手动计划
+    reloaded_charge.plan_list.reverse()
+    report = build_plan_progress(
+        summary,
+        charge_config=reloaded_charge,
+        hunt_config=reloaded_hunt,
+        managed_charge_ids=reloaded_state.managed_charge_plan_ids,
+        managed_hunt_ids=reloaded_state.managed_notorious_hunt_ids,
+        written_charge_ids=reloaded_state.written_charge_plan_ids,
+        written_hunt_ids=reloaded_state.written_notorious_hunt_ids or None,
+    )
+    assert [(p.matched, p.plan_id, p.executed_runs, p.planned_runs) for p in report.charge] == [
+        (True, sync1.charge_entry_plan_ids[0], 0, 1),
+        (True, sync1.charge_entry_plan_ids[1], 1, 1),
+    ]
+    assert (report.executed_runs, report.total_runs) == (1, 2)
+    assert report.executed_stamina == 20
+    assert report.total_stamina == 40
+    assert all(p.plan_id != manual.plan_id for p in report.charge)
+
+    # 条目被删除：对应条目显示未匹配，绝不回退去认领同签名的手动计划
+    reloaded_charge.plan_list = [p for p in reloaded_charge.plan_list if p.plan_id != second_pid]
+    assert any(p.plan_id == manual.plan_id for p in reloaded_charge.plan_list)
+    deleted = build_plan_progress(
+        summary,
+        charge_config=reloaded_charge,
+        managed_charge_ids=reloaded_state.managed_charge_plan_ids,
+        written_charge_ids=reloaded_state.written_charge_plan_ids,
+    )
+    assert [(p.matched, p.executed_runs) for p in deleted.charge] == [(True, 0), (False, 0)]
+    assert deleted.tracked_entries == 1
+    assert deleted.executed_runs == 0
+
+
+def test_phase_order_change_invalidates_old_progress_until_resync(tmp_path: Path, monkeypatch) -> None:
+    """A11：阶段换序后条目顺序对调且指纹变化；旧进度不得冒充新计划，重新同步后按新顺序匹配。"""
+    from cultivate_planner.bridge.plan_progress import (
+        build_plan_progress,
+        compute_plan_fingerprint,
+    )
+
+    ctx = _make_fake_ctx()
+    monkeypatch.setattr(os_utils, 'get_path_under_work_dir', lambda *parts: str(tmp_path.joinpath(*parts)))
+    charge_cfg = ChargePlanConfig(instance_idx=94, group_id='one_dragon')
+    hunt_cfg = NotoriousHuntConfig(instance_idx=94, group_id='one_dragon')
+
+    calc = CultivateCalculator()
+    responses = [
+        AvatarCalcResponse(
+            avatar_id=1001,
+            avatar_name='甲',
+            skill_consume=[MaterialItem(item_id=10, name='丁尼', count=25_000)],
+            weapon_consume=[MaterialItem(item_id=10, name='丁尼', count=25_000)],
+        ),
+    ]
+    summary_before = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    assert [e.stage_key for e in summary_before.charge_plan_entries] == ['phase:skill:agent:1001', 'phase:weapon:agent:1001']
+    sync1 = apply_plan_summary(
+        summary_before,
+        charge_cfg,
+        hunt_cfg,
+        sync_opts=PlanSyncOptions(write_mode=PlanWriteMode.MANAGED_REPLACE),
+        ctx=ctx,
+    )
+    assert sync1.charge_plan_written == 2
+    first_old = next(p for p in charge_cfg.plan_list if p.plan_id == sync1.charge_entry_plan_ids[0])
+    first_old.run_times = first_old.plan_times
+    charge_cfg.save()
+
+    reloaded_old = ChargePlanConfig(instance_idx=94, group_id='one_dragon')
+    report_before = build_plan_progress(
+        summary_before,
+        charge_config=reloaded_old,
+        managed_charge_ids=sync1.new_managed_charge_plan_ids,
+        written_charge_ids=sync1.charge_entry_plan_ids,
+    )
+    assert [(p.matched, p.executed_runs) for p in report_before.charge] == [(True, 1), (True, 0)]
+
+    # 切换阶段顺序：后两段对调，条目顺序随之改变，计划指纹变化
+    summary_after = calc.aggregate_and_plan(
+        responses,
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.PHASE,
+            phase_order=PhaseOrder.AVATAR_WEAPON_SKILL,
+        ),
+    )
+    assert [e.stage_key for e in summary_after.charge_plan_entries] == ['phase:weapon:agent:1001', 'phase:skill:agent:1001']
+    assert compute_plan_fingerprint(summary_before) != compute_plan_fingerprint(summary_after)
+
+    # 指纹不一致时界面不加载旧映射：新方案未追踪、不沿用旧阶段进度
+    stale = build_plan_progress(
+        summary_after,
+        charge_config=reloaded_old,
+        managed_charge_ids=[],
+        written_charge_ids=None,
+    )
+    assert not stale.is_tracked
+    assert stale.executed_runs == 0
+    assert all(p.executed_runs == 0 for p in stale.charge)
+
+    # 重新同步：替换旧托管计划并生成按新顺序排列的新映射
+    sync2 = apply_plan_summary(
+        summary_after,
+        reloaded_old,
+        hunt_cfg,
+        sync_opts=PlanSyncOptions(write_mode=PlanWriteMode.MANAGED_REPLACE),
+        existing_managed_charge_ids=sync1.new_managed_charge_plan_ids,
+        existing_managed_notorious_ids=sync1.new_managed_notorious_hunt_ids,
+        ctx=ctx,
+    )
+    assert sync2.charge_plan_written == 2
+    assert sync2.charge_plan_removed == 2
+    assert set(sync2.charge_entry_plan_ids).isdisjoint(set(sync1.charge_entry_plan_ids))
+    reloaded_new = ChargePlanConfig(instance_idx=94, group_id='one_dragon')
+    assert [p.plan_id for p in reloaded_new.plan_list] == sync2.charge_entry_plan_ids
+
+    # 执行新顺序下属于技能阶段的那一条（下标 1），按新映射匹配
+    skill_pid = sync2.charge_entry_plan_ids[1]
+    assert summary_after.charge_plan_entries[1].stage_key == 'phase:skill:agent:1001'
+    skill_item = next(p for p in reloaded_new.plan_list if p.plan_id == skill_pid)
+    skill_item.run_times = skill_item.plan_times
+    report_after = build_plan_progress(
+        summary_after,
+        charge_config=reloaded_new,
+        managed_charge_ids=sync2.new_managed_charge_plan_ids,
+        written_charge_ids=sync2.charge_entry_plan_ids,
+    )
+    assert [
+        (p.matched, p.executed_runs, p.plan_id) for p in report_after.charge
+    ] == [
+        (True, 0, sync2.charge_entry_plan_ids[0]),
+        (True, 1, sync2.charge_entry_plan_ids[1]),
+    ]
+    assert report_after.executed_runs == 1
+    assert report_after.total_runs == 2

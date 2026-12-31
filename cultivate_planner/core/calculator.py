@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 from .material_map import (
@@ -14,6 +14,11 @@ from .material_map import (
 )
 from .models import (
     COMBAT_SIM_STAMINA_PER_CARD,
+    PHASE_AVATAR_KEY,
+    PHASE_BY_ORDER,
+    PHASE_LABELS,
+    PHASE_SKILL_KEY,
+    PHASE_WEAPON_KEY,
     AgentPlanStage,
     AvatarCalcResponse,
     CommonResourcePriority,
@@ -22,6 +27,7 @@ from .models import (
     DungeonFarmEntry,
     MaterialItem,
     MaterialShortfall,
+    PhaseDennyPriority,
     PlanCalculationSummary,
     PlannerOptions,
     PlanScheduleMode,
@@ -192,6 +198,570 @@ def _deduct_tiered_conservative(
     return (rem_g, rem_b, rem_p), (0, synth_b, synth_p)
 
 
+@dataclass
+class _StageOutcome:
+    """单个分段（代理人或养成阶段）的排程结果。"""
+
+    charge_entries: list[DungeonFarmEntry] = field(default_factory=list)
+    hunt_entries: list[DungeonFarmEntry] = field(default_factory=list)
+    stamina: int = 0
+    already_fulfilled: bool = False
+    hard_material_fulfilled: bool = False
+    deferred_denny_lack: int = 0
+    deferred_agent_exp_lack: int = 0
+    deferred_weapon_exp_lack: int = 0
+    unplanned_notes: list[str] = field(default_factory=list)
+
+
+def merge_material_lists(
+    item_lists: tuple[list[MaterialItem], ...] | list[MaterialItem],
+) -> tuple[dict[int, int], dict[int, MaterialItem]]:
+    """把若干材料清单合并为 `(need_by_id, meta_by_id)`（供分段排程构造单段需求）。"""
+    if item_lists and isinstance(item_lists[0], MaterialItem):
+        item_lists = (list(item_lists),)  # type: ignore[arg-type]
+    need_by_id: dict[int, int] = defaultdict(int)
+    meta_by_id: dict[int, MaterialItem] = {}
+    for mat in (m for lst in item_lists for m in lst):  # type: ignore[union-attr]
+        if mat.count <= 0:
+            continue
+        need_by_id[mat.item_id] += mat.count
+        if mat.item_id not in meta_by_id:
+            meta_by_id[mat.item_id] = MaterialItem(
+                item_id=mat.item_id,
+                name=mat.name,
+                count=mat.count,
+                icon=mat.icon,
+                rarity=mat.rarity,
+                not_opened=mat.not_opened,
+            )
+        elif mat.not_opened:
+            meta_by_id[mat.item_id].not_opened = True
+    return need_by_id, meta_by_id
+
+
+class _StagePoolScheduler:
+    """分段排程共用的库存 / 余料 / 免费周本额度 / 全局沉底池化调度器。
+
+    - 「按代理人顺位」：每个代理人的全部需求作为一段；
+    - 「按养成阶段」：阶段为主序，阶段内按代理人顺位将每位代理人在该阶段的需求作为一段。
+
+    调用方按执行顺序对每段调用 `plan_stage`：同一份真实库存只扣一次，前序余料
+    与共享周本免费额度自动结转到后续阶段，余料不回写真实背包。
+    """
+
+    def __init__(
+        self,
+        calc: CultivateCalculator,
+        opts: PlannerOptions,
+        summary: PlanCalculationSummary,
+        item_meta: dict[int, MaterialItem],
+        owned_map: dict[int, int],
+        owned_name_map: dict[str, int],
+    ) -> None:
+        self.calc = calc
+        self.registry = calc.registry
+        self.opts = opts
+        self.summary = summary
+        self.item_meta = item_meta
+        self.owned_map = owned_map
+        self.owned_name_map = owned_name_map
+        self.deferred_categories = calc._resolve_deferred_categories(opts)
+        self.max_cards = opts.resolved_max_cards_per_run()
+        self.daily = max(1, opts.daily_stamina)
+
+        # ── 初始化物理库存池与独立虚拟刷本余料池 ──────────────────────────
+        self.exp_pool: dict[str, int] = {}
+        self.tiered_cons_pool: dict[str, list[int]] = {}
+        self.tiered_bidir_pool: dict[str, int] = {}
+        self.single_pool: dict[str, int] = {}
+
+        # 预先按路由归集全局出现的 item_id，用于准确初始化各家族物理库存
+        exp_meta_ids: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        tiered_meta_ids: dict[tuple[str, int], list[int]] = defaultdict(list)
+        single_meta_ids: dict[str, list[tuple[int, str]]] = defaultdict(list)
+
+        for iid, meta in item_meta.items():
+            route = self.registry.resolve(iid, meta.name)
+            if route is None:
+                continue
+            if route.category in ('agent_exp', 'weapon_exp'):
+                exp_meta_ids[route.family_key].append((iid, route.exp_value))
+            elif route.category in ('agent_cert', 'skill_chip', 'weapon_mod'):
+                tiered_meta_ids[(route.family_key, route.tier)].append(iid)
+            else:
+                single_meta_ids[route.family_key].append((iid, meta.name))
+        self._exp_meta_ids = exp_meta_ids
+        self._tiered_meta_ids = tiered_meta_ids
+        self._single_meta_ids = single_meta_ids
+
+        # 独立刷本余料池（绝不回写到真实物理库存展示）
+        self.exp_surplus: dict[str, Fraction] = defaultdict(Fraction)
+        self.tiered_surplus: dict[str, Fraction] = defaultdict(Fraction)
+        self.single_surplus: dict[str, int] = defaultdict(int)
+
+        # 全局沉底资源累计需求 & 只读预扣追踪器（用于填充 AgentPlanStage.deferred_*_lack）
+        self.deferred_denny_need = 0
+        self.deferred_denny_route: MaterialRoute | None = None
+        self.deferred_exp_needs: dict[str, int] = defaultdict(int)
+        self.deferred_exp_routes: dict[str, MaterialRoute] = {}
+        self.deferred_exp_top_items: dict[str, MaterialItem] = {}
+
+        self.initial_denny_owned = self._get_single_pool('denny', 10, '丁尼')
+        self.ro_denny_pool = self.initial_denny_owned
+        self.ro_exp_pool: dict[str, int] = {
+            'agent_exp': self._get_exp_pool('agent_exp'),
+            'weapon_exp': self._get_exp_pool('weapon_exp'),
+        }
+
+        self.remaining_free_quota = max(0, opts.weekly_free_hunt_quota)
+        self._first_active_claimed = False
+
+    # ── 池化辅助 ──────────────────────────────────────────────
+
+    def _get_exp_pool(self, fam_key: str) -> int:
+        if fam_key not in self.exp_pool:
+            counted: set[int] = set()
+            total_exp = 0
+            for iid, exp_val in self._exp_meta_ids.get(fam_key, ()):
+                if iid not in counted:
+                    counted.add(iid)
+                    total_exp += self.owned_map.get(iid, 0) * exp_val
+            for fam_iid, exp_val, _ in self.registry.get_exp_family_items(fam_key):
+                if fam_iid not in counted:
+                    counted.add(fam_iid)
+                    total_exp += self.owned_map.get(fam_iid, 0) * exp_val
+            self.exp_pool[fam_key] = total_exp
+        return self.exp_pool[fam_key]
+
+    def _get_tiered_pools(self, fam_key: str) -> tuple[list[int], int]:
+        if fam_key not in self.tiered_cons_pool:
+            fam_names = self.registry.get_tiered_family_names(fam_key)
+            tiers = [0, 0, 0]
+            for tier_idx in (1, 2, 3):
+                found: int | None = None
+                for iid in self._tiered_meta_ids.get((fam_key, tier_idx), ()):
+                    if iid in self.owned_map:
+                        found = self.owned_map[iid]
+                        break
+                if found is None and tier_idx <= len(fam_names):
+                    found = self.owned_name_map.get(fam_names[tier_idx - 1], 0)
+                tiers[tier_idx - 1] = max(0, found or 0)
+            self.tiered_cons_pool[fam_key] = tiers
+            self.tiered_bidir_pool[fam_key] = (
+                tiers[0]
+                + tiers[1] * SYNTHESIS_RATIO
+                + tiers[2] * (SYNTHESIS_RATIO ** 2)
+            )
+        return self.tiered_cons_pool[fam_key], self.tiered_bidir_pool[fam_key]
+
+    def _get_single_pool(self, pool_key: str, fallback_iid: int, fallback_name: str) -> int:
+        if pool_key not in self.single_pool:
+            found: int | None = None
+            for iid, _ in self._single_meta_ids.get(pool_key, ()):
+                if iid in self.owned_map:
+                    found = self.owned_map[iid]
+                    break
+            if found is None and fallback_iid in self.owned_map:
+                found = self.owned_map[fallback_iid]
+            if found is None and fallback_name:
+                found = self.owned_name_map.get(normalize_material_name(fallback_name), 0)
+            self.single_pool[pool_key] = max(0, found or 0)
+        return self.single_pool[pool_key]
+
+    # ── 分段排程 ──────────────────────────────────────────────
+
+    def plan_stage(
+        self,
+        stage_ctx: _StageContext,
+        need_by_id: dict[int, int],
+        meta_by_id: dict[int, MaterialItem],
+        *,
+        deep_policy: str = 'none',
+    ) -> _StageOutcome:
+        """对一段合并需求扣库存、结转余料并生成条目。
+
+        `deep_policy`：`'all'` 允许本段周本缺口追加深度追猎；`'first'` 仅首个未达标段允许；
+        `'none'` 仅使用每周免费额度。
+        """
+        opts = self.opts
+        max_cards = self.max_cards
+        outcome = _StageOutcome()
+        notes: list[str] = []
+
+        def add_note(text: str) -> None:
+            if text and text not in notes:
+                notes.append(text)
+
+        exp_groups, tiered_groups, single_items = self.calc._group_materials(need_by_id, meta_by_id)
+
+        stage_charge_entries: list[DungeonFarmEntry] = []
+        stage_notorious_entries: list[DungeonFarmEntry] = []
+
+        has_hard_need = False
+        has_inline_exp_need = False
+        has_inline_denny_need = False
+        stage_deferred_denny_lack = 0
+        stage_deferred_agent_exp_lack = 0
+        stage_deferred_weapon_exp_lack = 0
+
+        # 暂存本段周本缺口，待本段全部材料扣减完毕并确定深度追猎归属后再结算
+        pending_notorious: list[tuple[MaterialItem, MaterialRoute, int]] = []
+
+        # ── (a) 经验家族 ───────────────────────────────────────────
+        for fam_key, items_and_routes in exp_groups.items():
+            sample_route = items_and_routes[0][1]
+            if any(item.not_opened for item, _ in items_and_routes):
+                add_note('含未开放材料，未纳入计划')
+                continue
+            if sample_route.category == 'agent_exp' and not opts.include_agent_exp:
+                continue
+            if sample_route.category == 'weapon_exp' and not opts.include_weapon_exp:
+                continue
+
+            need_exp = sum(item.count * route.exp_value for item, route in items_and_routes)
+            if need_exp <= 0:
+                continue
+
+            top_item = max(items_and_routes, key=lambda pair: pair[1].tier)[0]
+
+            if sample_route.category in self.deferred_categories:
+                self.deferred_exp_needs[fam_key] += need_exp
+                self.deferred_exp_routes[fam_key] = sample_route
+                self.deferred_exp_top_items[fam_key] = top_item
+                ro_avail = self.ro_exp_pool.get(fam_key, 0)
+                ro_used = min(ro_avail, need_exp)
+                self.ro_exp_pool[fam_key] = ro_avail - ro_used
+                exp_lack_ro = need_exp - ro_used
+                if sample_route.category == 'agent_exp':
+                    stage_deferred_agent_exp_lack += exp_lack_ro
+                else:
+                    stage_deferred_weapon_exp_lack += exp_lack_ro
+                continue
+
+            avail_exp = self._get_exp_pool(fam_key)
+            used_exp = min(avail_exp, need_exp)
+            self.exp_pool[fam_key] = avail_exp - used_exp
+            lack_exp = need_exp - used_exp
+            if lack_exp <= 0:
+                continue
+
+            surplus = self.exp_surplus[fam_key]
+            lack_frac = Fraction(lack_exp)
+            used_surplus = min(surplus, lack_frac)
+            self.exp_surplus[fam_key] = surplus - used_surplus
+            net_lack_frac = lack_frac - used_surplus
+            if net_lack_frac <= 0:
+                continue
+
+            rate = _pick_drop_rate_exact(sample_route.category, opts.drop_rate_mode)
+            total_cards = math.ceil(net_lack_frac / rate)
+            self.exp_surplus[fam_key] += total_cards * rate - net_lack_frac
+            has_inline_exp_need = True
+
+            self.calc._append_exp_entries(
+                target_list=stage_charge_entries,
+                fam_key=fam_key,
+                sample_route=sample_route,
+                top_item=top_item,
+                lack_exp=lack_exp,
+                total_cards=total_cards,
+                used_carryover=(used_surplus > 0),
+                stage=stage_ctx,
+                max_cards_per_run=max_cards,
+            )
+
+        # ── (b) 三阶材料家族（认证章 / 技能芯片 / 音擎组件）───────────
+        for fam_key, items_and_routes in tiered_groups.items():
+            sorted_pairs = sorted(items_and_routes, key=lambda pair: pair[1].tier)
+            sample_route = sorted_pairs[0][1]
+            if any(item.not_opened for item, _ in sorted_pairs):
+                add_note('含未开放材料，未纳入计划')
+                continue
+
+            need_by_tier = [0, 0, 0]
+            names_by_tier: dict[int, str] = {}
+            for item, route in sorted_pairs:
+                if 1 <= route.tier <= 3:
+                    need_by_tier[route.tier - 1] += item.count
+                    names_by_tier[route.tier] = item.name
+            fam_names = self.registry.get_tiered_family_names(fam_key)
+            for t_idx, t_name in enumerate(fam_names, start=1):
+                names_by_tier.setdefault(t_idx, t_name)
+
+            cons_pool, bidir_avail = self._get_tiered_pools(fam_key)
+            needs_tuple = (need_by_tier[0], need_by_tier[1], need_by_tier[2])
+
+            if opts.synthesis_mode == SynthesisMode.BIDIRECTIONAL:
+                cons_preview = list(cons_pool)
+                preview_lacks, _ = _deduct_tiered_conservative(cons_preview, needs_tuple)
+                need_green_equiv = (
+                    need_by_tier[0]
+                    + need_by_tier[1] * SYNTHESIS_RATIO
+                    + need_by_tier[2] * (SYNTHESIS_RATIO ** 2)
+                )
+                used_green = min(bidir_avail, need_green_equiv)
+                self.tiered_bidir_pool[fam_key] = bidir_avail - used_green
+                lack_green = need_green_equiv - used_green
+                cons_pool[:] = cons_preview
+                if lack_green <= 0:
+                    continue
+                lack_purple_equiv = Fraction(lack_green, SYNTHESIS_RATIO ** 2)
+                preview_green = (
+                    preview_lacks[0]
+                    + preview_lacks[1] * SYNTHESIS_RATIO
+                    + preview_lacks[2] * (SYNTHESIS_RATIO ** 2)
+                )
+                display_lacks = preview_lacks if preview_green == lack_green else (0, 0, 0)
+            else:
+                lacks_tuple, _ = _deduct_tiered_conservative(cons_pool, needs_tuple)
+                lack_green = (
+                    lacks_tuple[0]
+                    + lacks_tuple[1] * SYNTHESIS_RATIO
+                    + lacks_tuple[2] * (SYNTHESIS_RATIO ** 2)
+                )
+                if lack_green <= 0:
+                    continue
+                lack_purple_equiv = Fraction(lack_green, SYNTHESIS_RATIO ** 2)
+                display_lacks = lacks_tuple
+
+            surplus = self.tiered_surplus[fam_key]
+            used_surplus = min(surplus, lack_purple_equiv)
+            self.tiered_surplus[fam_key] = surplus - used_surplus
+            net_lack_purple = lack_purple_equiv - used_surplus
+            if net_lack_purple <= 0:
+                continue
+
+            rate = _pick_drop_rate_exact(sample_route.category, opts.drop_rate_mode)
+            total_cards = math.ceil(net_lack_purple / rate)
+            if total_cards <= 0:
+                continue
+            self.tiered_surplus[fam_key] += total_cards * rate - net_lack_purple
+            has_hard_need = True
+
+            self.calc._append_tiered_entries(
+                target_list=stage_charge_entries,
+                fam_key=fam_key,
+                sample_route=sample_route,
+                display_lacks=display_lacks,
+                names_by_tier=names_by_tier,
+                lack_purple_equiv=float(lack_purple_equiv),
+                total_cards=total_cards,
+                used_carryover=(used_surplus > 0),
+                stage=stage_ctx,
+                max_cards_per_run=max_cards,
+            )
+
+        # ── (c) 单阶材料（丁尼 / 专业挑战 / 周本）────────────────────
+        sorted_single = sorted(
+            single_items,
+            key=lambda pair: (
+                0 if (pair[1] is not None and pair[1].category == 'notorious') else 1,
+                pair[1].mission_type_name if pair[1] is not None else '',
+                pair[0].item_id,
+            ),
+        )
+        for item, route in sorted_single:
+            if route is None or route.category == 'special':
+                pool_key = f'nonfarm:{item.item_id}'
+                available = self._get_single_pool(pool_key, item.item_id, item.name)
+                self.single_pool[pool_key] = max(0, available - item.count)
+                if item.count > available:
+                    add_note(
+                        '含未映射副本的新材料，未纳入计划'
+                        if route is None else '含非副本特殊材料，需通过活动、商店或丽都城募获取'
+                    )
+                continue
+            if item.not_opened:
+                add_note('含未开放材料，未纳入计划')
+                continue
+
+            if route.category == 'denny':
+                if not opts.include_denny:
+                    continue
+                if 'denny' in self.deferred_categories:
+                    self.deferred_denny_need += item.count
+                    self.deferred_denny_route = route
+                    ro_used = min(self.ro_denny_pool, item.count)
+                    self.ro_denny_pool -= ro_used
+                    stage_deferred_denny_lack += item.count - ro_used
+                    continue
+
+                avail_denny = self._get_single_pool('denny', item.item_id, item.name or '丁尼')
+                used_denny = min(avail_denny, item.count)
+                self.single_pool['denny'] = avail_denny - used_denny
+                lack_denny = item.count - used_denny
+                if lack_denny <= 0:
+                    continue
+
+                surplus_d = self.single_surplus['denny']
+                used_surplus_d = min(surplus_d, lack_denny)
+                self.single_surplus['denny'] = surplus_d - used_surplus_d
+                net_lack_denny = lack_denny - used_surplus_d
+                if net_lack_denny <= 0:
+                    continue
+
+                total_cards = math.ceil(net_lack_denny / DENNY_PER_CARD)
+                self.single_surplus['denny'] += total_cards * DENNY_PER_CARD - net_lack_denny
+                has_inline_denny_need = True
+                self.calc._append_denny_entries(
+                    target_list=stage_charge_entries,
+                    route=route,
+                    lack_denny=lack_denny,
+                    total_cards=total_cards,
+                    used_carryover=(used_surplus_d > 0),
+                    stage=stage_ctx,
+                    max_cards_per_run=max_cards,
+                )
+                continue
+
+            if route.category == 'expert':
+                pool_key = route.family_key
+                avail = self._get_single_pool(pool_key, item.item_id, item.name)
+                used = min(avail, item.count)
+                self.single_pool[pool_key] = avail - used
+                lack = item.count - used
+                if lack <= 0:
+                    continue
+
+                surplus_e = self.single_surplus[pool_key]
+                used_surplus_e = min(surplus_e, lack)
+                self.single_surplus[pool_key] = surplus_e - used_surplus_e
+                net_lack = lack - used_surplus_e
+                if net_lack <= 0:
+                    continue
+
+                runs = math.ceil(net_lack / EXPERT_DROP_PER_RUN)
+                self.single_surplus[pool_key] += runs * EXPERT_DROP_PER_RUN - net_lack
+                has_hard_need = True
+                self.calc._append_expert_entry(
+                    target_list=stage_charge_entries,
+                    route=route,
+                    material_name=item.name or route.family_label,
+                    lack=lack,
+                    runs=runs,
+                    used_carryover=(used_surplus_e > 0),
+                    stage=stage_ctx,
+                )
+                continue
+
+            if route.category == 'notorious':
+                pool_key = route.family_key
+                avail = self._get_single_pool(pool_key, item.item_id, item.name)
+                used = min(avail, item.count)
+                self.single_pool[pool_key] = avail - used
+                lack = item.count - used
+                if lack <= 0:
+                    continue
+
+                has_hard_need = True
+                pending_notorious.append((item, route, lack))
+
+        # ── (d) 判定本段达标状态与深度追猎归属 ────────────────────────
+        hard_material_fulfilled = not has_hard_need
+        has_deferred_lack = (
+            stage_deferred_denny_lack > 0
+            or stage_deferred_agent_exp_lack > 0
+            or stage_deferred_weapon_exp_lack > 0
+        )
+        already_fulfilled = (
+            hard_material_fulfilled
+            and not has_inline_exp_need
+            and not has_inline_denny_need
+            and not has_deferred_lack
+        )
+
+        is_first_active = False
+        if not already_fulfilled and not self._first_active_claimed:
+            is_first_active = True
+            self._first_active_claimed = True
+
+        allow_deep = deep_policy == 'all' or (deep_policy == 'first' and is_first_active)
+
+        # ── (e) 结算周本条目与共享免费额度 ────────────────────────────
+        for item, route, lack in pending_notorious:
+            runs = math.ceil(lack / NOTORIOUS_DROP_PER_RUN)
+            free_used = min(self.remaining_free_quota, runs)
+            self.remaining_free_quota -= free_used
+            self.calc._append_notorious_entries(
+                notorious_list=stage_notorious_entries,
+                charge_list=stage_charge_entries,
+                route=route,
+                material_name=item.name or route.family_label,
+                lack=lack,
+                runs=runs,
+                free_used=free_used,
+                allow_deep=allow_deep,
+                stage=stage_ctx,
+            )
+
+        outcome.charge_entries = stage_charge_entries
+        outcome.hunt_entries = stage_notorious_entries
+        outcome.stamina = sum(e.total_stamina for e in stage_charge_entries)
+        outcome.already_fulfilled = already_fulfilled
+        outcome.hard_material_fulfilled = hard_material_fulfilled
+        outcome.deferred_denny_lack = stage_deferred_denny_lack
+        outcome.deferred_agent_exp_lack = stage_deferred_agent_exp_lack
+        outcome.deferred_weapon_exp_lack = stage_deferred_weapon_exp_lack
+        outcome.unplanned_notes = notes
+        return outcome
+
+    def finish_deferred(self) -> list[DungeonFarmEntry]:
+        """全局沉底段：按沉底类别汇总补足（仅丁尼或丁尼与经验），直接追加到汇总。"""
+        entries: list[DungeonFarmEntry] = []
+        if not self.deferred_categories:
+            return entries
+        opts = self.opts
+        deferred_ctx = _StageContext(
+            stage_order=DEFERRED_STAGE_ORDER,
+            stage_key=DEFERRED_STAGE_KEY,
+            stage_label=self.calc._resolve_deferred_stage_label(self.deferred_categories),
+            avatar_id=None,
+            avatar_name='',
+        )
+        for fam_key in ('agent_exp', 'weapon_exp'):
+            need_exp = self.deferred_exp_needs.get(fam_key, 0)
+            if need_exp <= 0 or fam_key not in self.deferred_exp_routes:
+                continue
+            owned_exp = self._get_exp_pool(fam_key)
+            lack_exp = max(0, need_exp - owned_exp)
+            if lack_exp <= 0:
+                continue
+            sample_route = self.deferred_exp_routes[fam_key]
+            rate = _pick_drop_rate_exact(sample_route.category, opts.drop_rate_mode)
+            total_cards = math.ceil(Fraction(lack_exp) / rate)
+            self.calc._append_exp_entries(
+                target_list=entries,
+                fam_key=fam_key,
+                sample_route=sample_route,
+                top_item=self.deferred_exp_top_items[fam_key],
+                lack_exp=lack_exp,
+                total_cards=total_cards,
+                used_carryover=False,
+                stage=deferred_ctx,
+                max_cards_per_run=self.max_cards,
+            )
+
+        if (
+            'denny' in self.deferred_categories
+            and self.deferred_denny_need > 0
+            and self.deferred_denny_route is not None
+        ):
+            lack_denny = max(0, self.deferred_denny_need - self.initial_denny_owned)
+            if lack_denny > 0:
+                total_cards = math.ceil(lack_denny / DENNY_PER_CARD)
+                self.calc._append_denny_entries(
+                    target_list=entries,
+                    route=self.deferred_denny_route,
+                    lack_denny=lack_denny,
+                    total_cards=total_cards,
+                    used_carryover=False,
+                    stage=deferred_ctx,
+                    max_cards_per_run=self.max_cards,
+                )
+        self.summary.charge_plan_entries.extend(entries)
+        return entries
+
+
 class CultivateCalculator:
     """多角色联合养成缺口核算与 OneDragon 副本刷取计划生成器。"""
 
@@ -207,10 +777,12 @@ class CultivateCalculator:
     ) -> PlanCalculationSummary:
         """将多个代理人的 `avatar_calc` 或离线计算结果核算为材料缺口与副本刷取计划。
 
-        支持两种排程策略：
+        支持三种排程策略：
         - `AGGREGATE`（合并总算）：汇总全部需求后统一扣减一次库存并按副本优先级排程；
         - `SEQUENTIAL_AGENT`（按代理人顺位逐个完成）：按输入顺序串行扣减共享库存池与刷本余料，
-          逐代理人分段排程，并支持丁尼（及可选经验书）全局沉底。
+          逐代理人分段排程，并支持丁尼（及可选经验书）全局沉底；
+        - `PHASE`（按养成阶段）：阶段为主序（角色等级与突破 / 技能与核心 / 音擎顺序可调），
+          阶段内按代理人顺位逐位扣库、结转余料并排本，阶段间共享库存与余料。
         """
         opts = options or PlannerOptions()
         summary = PlanCalculationSummary(schedule_mode=opts.schedule_mode)
@@ -223,7 +795,7 @@ class CultivateCalculator:
             owned_by_name=owned_by_name,
         )
 
-        if opts.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT:
+        if opts.schedule_mode in (PlanScheduleMode.SEQUENTIAL_AGENT, PlanScheduleMode.PHASE):
             # 1) 始终生成全局汇总视角的 material_lines / unmapped / special / warnings
             self._run_global_aggregation(
                 total_need=total_need,
@@ -234,15 +806,25 @@ class CultivateCalculator:
                 summary=summary,
                 emit_entries=False,
             )
-            # 2) 按代理人顺位串行扣减库存并分段生成副本刷取条目
-            self._run_sequential_planning(
-                calc_responses=calc_responses,
-                item_meta=item_meta,
-                owned_map=owned_map,
-                owned_name_map=owned_name_map,
-                opts=opts,
-                summary=summary,
-            )
+            # 2) 分段扣减共享库存并生成副本刷取条目
+            if opts.schedule_mode == PlanScheduleMode.PHASE:
+                self._run_phase_planning(
+                    calc_responses=calc_responses,
+                    item_meta=item_meta,
+                    owned_map=owned_map,
+                    owned_name_map=owned_name_map,
+                    opts=opts,
+                    summary=summary,
+                )
+            else:
+                self._run_sequential_planning(
+                    calc_responses=calc_responses,
+                    item_meta=item_meta,
+                    owned_map=owned_map,
+                    owned_name_map=owned_name_map,
+                    opts=opts,
+                    summary=summary,
+                )
         else:
             self._run_global_aggregation(
                 total_need=total_need,
@@ -456,6 +1038,14 @@ class CultivateCalculator:
 
     def _resolve_deferred_categories(self, opts: PlannerOptions) -> set[str]:
         deferred: set[str] = set()
+        if opts.schedule_mode == PlanScheduleMode.PHASE:
+            # 阶段模式使用独立丁尼策略，且不提供“经验书全局沉底”
+            if (
+                opts.phase_denny_priority == PhaseDennyPriority.DENNY_GLOBAL_LAST
+                and opts.include_denny
+            ):
+                deferred.add('denny')
+            return deferred
         if opts.common_resource_priority == CommonResourcePriority.DENNY_GLOBAL_LAST:
             if opts.include_denny:
                 deferred.add('denny')
@@ -486,104 +1076,13 @@ class CultivateCalculator:
         opts: PlannerOptions,
         summary: PlanCalculationSummary,
     ) -> None:
-        deferred_categories = self._resolve_deferred_categories(opts)
+        scheduler = _StagePoolScheduler(self, opts, summary, item_meta, owned_map, owned_name_map)
         resolved_deep_scope = opts.resolved_deep_pursuit_scope()
-        max_cards = opts.resolved_max_cards_per_run()
+        deep_policy = {
+            DeepPursuitScope.ALL_AGENTS: 'all',
+            DeepPursuitScope.FIRST_AGENT: 'first',
+        }.get(resolved_deep_scope, 'none')
         daily = max(1, opts.daily_stamina)
-
-        # ── 初始化物理库存池与独立虚拟刷本余料池 ──────────────────────────
-        exp_pool: dict[str, int] = {}
-        tiered_cons_pool: dict[str, list[int]] = {}
-        tiered_bidir_pool: dict[str, int] = {}
-        single_pool: dict[str, int] = {}
-
-        # 预先按路由归集全局出现的 item_id，用于准确初始化各家族物理库存
-        exp_meta_ids: dict[str, list[tuple[int, int]]] = defaultdict(list)
-        tiered_meta_ids: dict[tuple[str, int], list[int]] = defaultdict(list)
-        single_meta_ids: dict[str, list[tuple[int, str]]] = defaultdict(list)
-
-        for iid, meta in item_meta.items():
-            route = self.registry.resolve(iid, meta.name)
-            if route is None:
-                continue
-            if route.category in ('agent_exp', 'weapon_exp'):
-                exp_meta_ids[route.family_key].append((iid, route.exp_value))
-            elif route.category in ('agent_cert', 'skill_chip', 'weapon_mod'):
-                tiered_meta_ids[(route.family_key, route.tier)].append(iid)
-            else:
-                single_meta_ids[route.family_key].append((iid, meta.name))
-
-        def get_exp_pool(fam_key: str) -> int:
-            if fam_key not in exp_pool:
-                counted: set[int] = set()
-                total_exp = 0
-                for iid, exp_val in exp_meta_ids.get(fam_key, ()):
-                    if iid not in counted:
-                        counted.add(iid)
-                        total_exp += owned_map.get(iid, 0) * exp_val
-                for fam_iid, exp_val, _ in self.registry.get_exp_family_items(fam_key):
-                    if fam_iid not in counted:
-                        counted.add(fam_iid)
-                        total_exp += owned_map.get(fam_iid, 0) * exp_val
-                exp_pool[fam_key] = total_exp
-            return exp_pool[fam_key]
-
-        def get_tiered_pools(fam_key: str) -> tuple[list[int], int]:
-            if fam_key not in tiered_cons_pool:
-                fam_names = self.registry.get_tiered_family_names(fam_key)
-                tiers = [0, 0, 0]
-                for tier_idx in (1, 2, 3):
-                    found: int | None = None
-                    for iid in tiered_meta_ids.get((fam_key, tier_idx), ()):
-                        if iid in owned_map:
-                            found = owned_map[iid]
-                            break
-                    if found is None and tier_idx <= len(fam_names):
-                        found = owned_name_map.get(fam_names[tier_idx - 1], 0)
-                    tiers[tier_idx - 1] = max(0, found or 0)
-                tiered_cons_pool[fam_key] = tiers
-                tiered_bidir_pool[fam_key] = (
-                    tiers[0]
-                    + tiers[1] * SYNTHESIS_RATIO
-                    + tiers[2] * (SYNTHESIS_RATIO ** 2)
-                )
-            return tiered_cons_pool[fam_key], tiered_bidir_pool[fam_key]
-
-        def get_single_pool(pool_key: str, fallback_iid: int, fallback_name: str) -> int:
-            if pool_key not in single_pool:
-                found: int | None = None
-                for iid, _ in single_meta_ids.get(pool_key, ()):
-                    if iid in owned_map:
-                        found = owned_map[iid]
-                        break
-                if found is None and fallback_iid in owned_map:
-                    found = owned_map[fallback_iid]
-                if found is None and fallback_name:
-                    found = owned_name_map.get(normalize_material_name(fallback_name), 0)
-                single_pool[pool_key] = max(0, found or 0)
-            return single_pool[pool_key]
-
-        # 独立刷本余料池（绝不回写到真实物理库存展示）
-        exp_surplus: dict[str, Fraction] = defaultdict(Fraction)
-        tiered_surplus: dict[str, Fraction] = defaultdict(Fraction)
-        single_surplus: dict[str, int] = defaultdict(int)
-
-        # 全局沉底资源累计需求 & 只读顺位预扣追踪器（用于填充 AgentPlanStage.deferred_*_lack）
-        deferred_denny_need = 0
-        deferred_denny_route: MaterialRoute | None = None
-        deferred_exp_needs: dict[str, int] = defaultdict(int)
-        deferred_exp_routes: dict[str, MaterialRoute] = {}
-        deferred_exp_top_items: dict[str, MaterialItem] = {}
-
-        initial_denny_owned = get_single_pool('denny', 10, '丁尼')
-        ro_denny_pool = initial_denny_owned
-        ro_exp_pool: dict[str, int] = {
-            'agent_exp': get_exp_pool('agent_exp'),
-            'weapon_exp': get_exp_pool('weapon_exp'),
-        }
-
-        remaining_free_quota = max(0, opts.weekly_free_hunt_quota)
-        first_active_agent_claimed = False
         cumulative_stamina = 0
         used_stage_keys: set[str] = set()
 
@@ -603,388 +1102,211 @@ class CultivateCalculator:
                 avatar_name=avatar_name,
             )
 
-            agent_need: dict[int, int] = defaultdict(int)
-            agent_meta: dict[int, MaterialItem] = {}
-            for mat in (*resp.avatar_consume, *resp.skill_consume, *resp.weapon_consume):
-                if mat.count <= 0:
-                    continue
-                agent_need[mat.item_id] += mat.count
-                if mat.item_id not in agent_meta:
-                    agent_meta[mat.item_id] = MaterialItem(
-                        item_id=mat.item_id,
-                        name=mat.name,
-                        count=mat.count,
-                        icon=mat.icon,
-                        rarity=mat.rarity,
-                        not_opened=mat.not_opened,
-                    )
-                elif mat.not_opened:
-                    agent_meta[mat.item_id].not_opened = True
-
-            exp_groups, tiered_groups, single_items = self._group_materials(agent_need, agent_meta)
-
-            stage_charge_entries: list[DungeonFarmEntry] = []
-            stage_notorious_entries: list[DungeonFarmEntry] = []
-
-            has_hard_need = False
-            has_inline_exp_need = False
-            has_inline_denny_need = False
-            stage_deferred_denny_lack = 0
-            stage_deferred_agent_exp_lack = 0
-            stage_deferred_weapon_exp_lack = 0
-
-            # 暂存本角色的周本缺口，待本角色全部材料扣减完毕并确定是否命中首位后再决定深度追猎
-            pending_notorious: list[tuple[MaterialItem, MaterialRoute, int]] = []
-
-            # ── (a) 经验家族 ───────────────────────────────────────────
-            for fam_key, items_and_routes in exp_groups.items():
-                sample_route = items_and_routes[0][1]
-                if any(item.not_opened for item, _ in items_and_routes):
-                    continue
-                if sample_route.category == 'agent_exp' and not opts.include_agent_exp:
-                    continue
-                if sample_route.category == 'weapon_exp' and not opts.include_weapon_exp:
-                    continue
-
-                need_exp = sum(item.count * route.exp_value for item, route in items_and_routes)
-                if need_exp <= 0:
-                    continue
-
-                top_item = max(items_and_routes, key=lambda pair: pair[1].tier)[0]
-
-                if sample_route.category in deferred_categories:
-                    deferred_exp_needs[fam_key] += need_exp
-                    deferred_exp_routes[fam_key] = sample_route
-                    deferred_exp_top_items[fam_key] = top_item
-                    ro_avail = ro_exp_pool.get(fam_key, 0)
-                    ro_used = min(ro_avail, need_exp)
-                    ro_exp_pool[fam_key] = ro_avail - ro_used
-                    exp_lack_ro = need_exp - ro_used
-                    if sample_route.category == 'agent_exp':
-                        stage_deferred_agent_exp_lack += exp_lack_ro
-                    else:
-                        stage_deferred_weapon_exp_lack += exp_lack_ro
-                    continue
-
-                avail_exp = get_exp_pool(fam_key)
-                used_exp = min(avail_exp, need_exp)
-                exp_pool[fam_key] = avail_exp - used_exp
-                lack_exp = need_exp - used_exp
-                if lack_exp <= 0:
-                    continue
-
-                surplus = exp_surplus[fam_key]
-                lack_frac = Fraction(lack_exp)
-                used_surplus = min(surplus, lack_frac)
-                exp_surplus[fam_key] = surplus - used_surplus
-                net_lack_frac = lack_frac - used_surplus
-                if net_lack_frac <= 0:
-                    continue
-
-                rate = _pick_drop_rate_exact(sample_route.category, opts.drop_rate_mode)
-                total_cards = math.ceil(net_lack_frac / rate)
-                exp_surplus[fam_key] += total_cards * rate - net_lack_frac
-                has_inline_exp_need = True
-
-                self._append_exp_entries(
-                    target_list=stage_charge_entries,
-                    fam_key=fam_key,
-                    sample_route=sample_route,
-                    top_item=top_item,
-                    lack_exp=lack_exp,
-                    total_cards=total_cards,
-                    used_carryover=(used_surplus > 0),
-                    stage=stage_ctx,
-                    max_cards_per_run=max_cards,
-                )
-
-            # ── (b) 三阶材料家族（认证章 / 技能芯片 / 音擎组件）───────────
-            for fam_key, items_and_routes in tiered_groups.items():
-                sorted_pairs = sorted(items_and_routes, key=lambda pair: pair[1].tier)
-                sample_route = sorted_pairs[0][1]
-                if any(item.not_opened for item, _ in sorted_pairs):
-                    continue
-
-                need_by_tier = [0, 0, 0]
-                names_by_tier: dict[int, str] = {}
-                for item, route in sorted_pairs:
-                    if 1 <= route.tier <= 3:
-                        need_by_tier[route.tier - 1] += item.count
-                        names_by_tier[route.tier] = item.name
-                fam_names = self.registry.get_tiered_family_names(fam_key)
-                for t_idx, t_name in enumerate(fam_names, start=1):
-                    names_by_tier.setdefault(t_idx, t_name)
-
-                cons_pool, bidir_avail = get_tiered_pools(fam_key)
-                needs_tuple = (need_by_tier[0], need_by_tier[1], need_by_tier[2])
-
-                if opts.synthesis_mode == SynthesisMode.BIDIRECTIONAL:
-                    # 精确整数绿等效串行扣减；同时推算展示用各阶参考缺口（基于只读副本）
-                    cons_preview = list(cons_pool)
-                    preview_lacks, _ = _deduct_tiered_conservative(cons_preview, needs_tuple)
-                    need_green_equiv = (
-                        need_by_tier[0]
-                        + need_by_tier[1] * SYNTHESIS_RATIO
-                        + need_by_tier[2] * (SYNTHESIS_RATIO ** 2)
-                    )
-                    used_green = min(bidir_avail, need_green_equiv)
-                    tiered_bidir_pool[fam_key] = bidir_avail - used_green
-                    lack_green = need_green_equiv - used_green
-                    # 同步更新保守池副本，确保后续双向展示参考不漂移
-                    cons_pool[:] = cons_preview
-                    if lack_green <= 0:
-                        continue
-                    lack_purple_equiv = Fraction(lack_green, SYNTHESIS_RATIO ** 2)
-                    preview_green = (
-                        preview_lacks[0]
-                        + preview_lacks[1] * SYNTHESIS_RATIO
-                        + preview_lacks[2] * (SYNTHESIS_RATIO ** 2)
-                    )
-                    # 若发生高阶向低阶反向折抵导致单向明细与双向净缺口不一致，则展示高阶等效徽章
-                    display_lacks = preview_lacks if preview_green == lack_green else (0, 0, 0)
-                else:
-                    lacks_tuple, _ = _deduct_tiered_conservative(cons_pool, needs_tuple)
-                    lack_green = (
-                        lacks_tuple[0]
-                        + lacks_tuple[1] * SYNTHESIS_RATIO
-                        + lacks_tuple[2] * (SYNTHESIS_RATIO ** 2)
-                    )
-                    if lack_green <= 0:
-                        continue
-                    lack_purple_equiv = Fraction(lack_green, SYNTHESIS_RATIO ** 2)
-                    display_lacks = lacks_tuple
-
-                surplus = tiered_surplus[fam_key]
-                used_surplus = min(surplus, lack_purple_equiv)
-                tiered_surplus[fam_key] = surplus - used_surplus
-                net_lack_purple = lack_purple_equiv - used_surplus
-                if net_lack_purple <= 0:
-                    continue
-
-                rate = _pick_drop_rate_exact(sample_route.category, opts.drop_rate_mode)
-                total_cards = math.ceil(net_lack_purple / rate)
-                if total_cards <= 0:
-                    continue
-                tiered_surplus[fam_key] += total_cards * rate - net_lack_purple
-                has_hard_need = True
-
-                self._append_tiered_entries(
-                    target_list=stage_charge_entries,
-                    fam_key=fam_key,
-                    sample_route=sample_route,
-                    display_lacks=display_lacks,
-                    names_by_tier=names_by_tier,
-                    lack_purple_equiv=float(lack_purple_equiv),
-                    total_cards=total_cards,
-                    used_carryover=(used_surplus > 0),
-                    stage=stage_ctx,
-                    max_cards_per_run=max_cards,
-                )
-
-            # ── (c) 单阶材料（丁尼 / 专业挑战 / 周本）────────────────────
-            # 本角色内周本亦按首领名稳定排序
-            sorted_single = sorted(
-                single_items,
-                key=lambda pair: (
-                    0 if (pair[1] is not None and pair[1].category == 'notorious') else 1,
-                    pair[1].mission_type_name if pair[1] is not None else '',
-                    pair[0].item_id,
-                ),
+            agent_need, agent_meta = merge_material_lists(
+                (resp.avatar_consume, resp.skill_consume, resp.weapon_consume)
             )
-            for item, route in sorted_single:
-                if route is None or route.category == 'special' or item.not_opened:
-                    continue
-
-                if route.category == 'denny':
-                    if not opts.include_denny:
-                        continue
-                    if 'denny' in deferred_categories:
-                        deferred_denny_need += item.count
-                        deferred_denny_route = route
-                        ro_used = min(ro_denny_pool, item.count)
-                        ro_denny_pool -= ro_used
-                        stage_deferred_denny_lack += item.count - ro_used
-                        continue
-
-                    avail_denny = get_single_pool('denny', item.item_id, item.name or '丁尼')
-                    used_denny = min(avail_denny, item.count)
-                    single_pool['denny'] = avail_denny - used_denny
-                    lack_denny = item.count - used_denny
-                    if lack_denny <= 0:
-                        continue
-
-                    surplus_d = single_surplus['denny']
-                    used_surplus_d = min(surplus_d, lack_denny)
-                    single_surplus['denny'] = surplus_d - used_surplus_d
-                    net_lack_denny = lack_denny - used_surplus_d
-                    if net_lack_denny <= 0:
-                        continue
-
-                    total_cards = math.ceil(net_lack_denny / DENNY_PER_CARD)
-                    single_surplus['denny'] += total_cards * DENNY_PER_CARD - net_lack_denny
-                    has_inline_denny_need = True
-                    self._append_denny_entries(
-                        target_list=stage_charge_entries,
-                        route=route,
-                        lack_denny=lack_denny,
-                        total_cards=total_cards,
-                        used_carryover=(used_surplus_d > 0),
-                        stage=stage_ctx,
-                        max_cards_per_run=max_cards,
-                    )
-                    continue
-
-                if route.category == 'expert':
-                    pool_key = route.family_key
-                    avail = get_single_pool(pool_key, item.item_id, item.name)
-                    used = min(avail, item.count)
-                    single_pool[pool_key] = avail - used
-                    lack = item.count - used
-                    if lack <= 0:
-                        continue
-
-                    surplus_e = single_surplus[pool_key]
-                    used_surplus_e = min(surplus_e, lack)
-                    single_surplus[pool_key] = surplus_e - used_surplus_e
-                    net_lack = lack - used_surplus_e
-                    if net_lack <= 0:
-                        continue
-
-                    runs = math.ceil(net_lack / EXPERT_DROP_PER_RUN)
-                    single_surplus[pool_key] += runs * EXPERT_DROP_PER_RUN - net_lack
-                    has_hard_need = True
-                    self._append_expert_entry(
-                        target_list=stage_charge_entries,
-                        route=route,
-                        material_name=item.name or route.family_label,
-                        lack=lack,
-                        runs=runs,
-                        used_carryover=(used_surplus_e > 0),
-                        stage=stage_ctx,
-                    )
-                    continue
-
-                if route.category == 'notorious':
-                    pool_key = route.family_key
-                    avail = get_single_pool(pool_key, item.item_id, item.name)
-                    used = min(avail, item.count)
-                    single_pool[pool_key] = avail - used
-                    lack = item.count - used
-                    if lack <= 0:
-                        continue
-
-                    has_hard_need = True
-                    pending_notorious.append((item, route, lack))
-
-            # ── (d) 判定本角色达标状态与首位深度追猎归属 ────────────────
-            hard_material_fulfilled = not has_hard_need
-            has_deferred_lack = (
-                stage_deferred_denny_lack > 0
-                or stage_deferred_agent_exp_lack > 0
-                or stage_deferred_weapon_exp_lack > 0
-            )
-            already_fulfilled = (
-                hard_material_fulfilled
-                and not has_inline_exp_need
-                and not has_inline_denny_need
-                and not has_deferred_lack
+            outcome = scheduler.plan_stage(
+                stage_ctx,
+                agent_need,
+                agent_meta,
+                deep_policy=deep_policy,
             )
 
-            is_first_active_agent = False
-            if not already_fulfilled and not first_active_agent_claimed:
-                is_first_active_agent = True
-                first_active_agent_claimed = True
-
-            allow_deep_for_agent = (
-                resolved_deep_scope == DeepPursuitScope.ALL_AGENTS
-                or (resolved_deep_scope == DeepPursuitScope.FIRST_AGENT and is_first_active_agent)
-            )
-
-            # ── (e) 结算周本条目与共享免费额度 ────────────────────────────
-            for item, route, lack in pending_notorious:
-                runs = math.ceil(lack / NOTORIOUS_DROP_PER_RUN)
-                free_used = min(remaining_free_quota, runs)
-                remaining_free_quota -= free_used
-                self._append_notorious_entries(
-                    notorious_list=stage_notorious_entries,
-                    charge_list=stage_charge_entries,
-                    route=route,
-                    material_name=item.name or route.family_label,
-                    lack=lack,
-                    runs=runs,
-                    free_used=free_used,
-                    allow_deep=allow_deep_for_agent,
-                    stage=stage_ctx,
-                )
-
-            summary.charge_plan_entries.extend(stage_charge_entries)
-            summary.notorious_hunt_entries.extend(stage_notorious_entries)
-
-            stage_stamina = sum(e.total_stamina for e in stage_charge_entries)
-            cumulative_stamina += stage_stamina
+            summary.charge_plan_entries.extend(outcome.charge_entries)
+            summary.notorious_hunt_entries.extend(outcome.hunt_entries)
+            cumulative_stamina += outcome.stamina
             summary.agent_stages.append(
                 AgentPlanStage(
                     order=idx,
                     stage_key=stage_key,
                     avatar_id=avatar_id,
                     avatar_name=avatar_name,
-                    total_stamina=stage_stamina,
-                    estimated_days=round(stage_stamina / daily, 1),
+                    total_stamina=outcome.stamina,
+                    estimated_days=round(outcome.stamina / daily, 1),
                     cumulative_stamina=cumulative_stamina,
                     cumulative_days=round(cumulative_stamina / daily, 1),
-                    deferred_denny_lack=stage_deferred_denny_lack,
-                    deferred_agent_exp_lack=stage_deferred_agent_exp_lack,
-                    deferred_weapon_exp_lack=stage_deferred_weapon_exp_lack,
-                    already_fulfilled=already_fulfilled,
-                    hard_material_fulfilled=hard_material_fulfilled,
+                    deferred_denny_lack=outcome.deferred_denny_lack,
+                    deferred_agent_exp_lack=outcome.deferred_agent_exp_lack,
+                    deferred_weapon_exp_lack=outcome.deferred_weapon_exp_lack,
+                    already_fulfilled=outcome.already_fulfilled,
+                    hard_material_fulfilled=outcome.hard_material_fulfilled,
                 )
             )
 
-        # ── (f) 全局沉底段（stage_order = 9999）──────────────────────────
-        if deferred_categories:
-            deferred_ctx = _StageContext(
-                stage_order=DEFERRED_STAGE_ORDER,
-                stage_key=DEFERRED_STAGE_KEY,
-                stage_label=self._resolve_deferred_stage_label(deferred_categories),
-                avatar_id=None,
-                avatar_name='',
-            )
-            for fam_key in ('agent_exp', 'weapon_exp'):
-                need_exp = deferred_exp_needs.get(fam_key, 0)
-                if need_exp <= 0 or fam_key not in deferred_exp_routes:
-                    continue
-                owned_exp = get_exp_pool(fam_key)
-                lack_exp = max(0, need_exp - owned_exp)
-                if lack_exp <= 0:
-                    continue
-                sample_route = deferred_exp_routes[fam_key]
-                rate = _pick_drop_rate_exact(sample_route.category, opts.drop_rate_mode)
-                total_cards = math.ceil(Fraction(lack_exp) / rate)
-                self._append_exp_entries(
-                    target_list=summary.charge_plan_entries,
-                    fam_key=fam_key,
-                    sample_route=sample_route,
-                    top_item=deferred_exp_top_items[fam_key],
-                    lack_exp=lack_exp,
-                    total_cards=total_cards,
-                    used_carryover=False,
-                    stage=deferred_ctx,
-                    max_cards_per_run=max_cards,
-                )
+        scheduler.finish_deferred()
 
-            if 'denny' in deferred_categories and deferred_denny_need > 0 and deferred_denny_route is not None:
-                lack_denny = max(0, deferred_denny_need - initial_denny_owned)
-                if lack_denny > 0:
-                    total_cards = math.ceil(lack_denny / DENNY_PER_CARD)
-                    self._append_denny_entries(
-                        target_list=summary.charge_plan_entries,
-                        route=deferred_denny_route,
-                        lack_denny=lack_denny,
-                        total_cards=total_cards,
-                        used_carryover=False,
-                        stage=deferred_ctx,
-                        max_cards_per_run=max_cards,
+    # ─── 按养成阶段（阶段顺序可调）────────────────────────────────────
+
+    @staticmethod
+    def _split_response_by_phase(resp: AvatarCalcResponse) -> dict[str, list[MaterialItem]]:
+        """把单个代理人的三组消耗按阶段拆分（不重算消耗公式，仅按来源字段归类）。"""
+        return {
+            PHASE_AVATAR_KEY: resp.avatar_consume,
+            PHASE_SKILL_KEY: resp.skill_consume,
+            PHASE_WEAPON_KEY: resp.weapon_consume,
+        }
+
+    def _phase_has_demand(
+        self,
+        phase_items: list[MaterialItem],
+        opts: PlannerOptions,
+    ) -> bool:
+        """判断该阶段在当前基础专项纳入开关生效后是否存在有效材料需求。"""
+        if opts.include_agent_exp and opts.include_weapon_exp and opts.include_denny:
+            return any(item.count > 0 for item in phase_items)
+        for mat in phase_items:
+            if mat.count <= 0:
+                continue
+            route = self.registry.resolve(mat.item_id, mat.name)
+            category = route.category if route is not None else ''
+            if category == 'agent_exp' and not opts.include_agent_exp:
+                continue
+            if category == 'weapon_exp' and not opts.include_weapon_exp:
+                continue
+            if category == 'denny' and not opts.include_denny:
+                continue
+            return True
+        return False
+
+    def _run_phase_planning(
+        self,
+        calc_responses: list[AvatarCalcResponse],
+        item_meta: dict[int, MaterialItem],
+        owned_map: dict[int, int],
+        owned_name_map: dict[str, int],
+        opts: PlannerOptions,
+        summary: PlanCalculationSummary,
+    ) -> None:
+        """按养成阶段排程：阶段为主序、阶段内按代理人顺位逐个完成。
+
+        - 阶段顺序由 `options.phase_order` 决定（三阶段任意排列，共 6 种，默认
+          角色等级与突破 → 技能与核心 → 音擎）；
+        - 每个阶段内按 `calc_responses` 输入顺序（即「培养顺位」）逐位代理人扣库存、
+          用共享余料与周本免费额度并排本，结果与培养顺位有关；
+        - `summary.agent_stages` 保存阶段级汇总（始终三个阶段各一条），
+          `summary.phase_avatar_stages` 保存阶段内每个角色段的摘要（按执行顺序）。
+        """
+        scheduler = _StagePoolScheduler(self, opts, summary, item_meta, owned_map, owned_name_map)
+        resolved_deep_scope = opts.resolved_deep_pursuit_scope()
+        deep_policy = 'all' if resolved_deep_scope == DeepPursuitScope.ALL_AGENTS else 'none'
+        daily = max(1, opts.daily_stamina)
+
+        per_agent_phase_items = [(resp, self._split_response_by_phase(resp)) for resp in calc_responses]
+
+        cumulative_stamina = 0
+        global_seq = 0
+        used_stage_keys: set[str] = set()
+        for order, phase_key in enumerate(PHASE_BY_ORDER[opts.phase_order], start=1):
+            phase_label = PHASE_LABELS[phase_key]
+            phase_agents: set[int] = set()
+            missing_agents: list[str] = []
+            phase_notes: list[str] = []
+            phase_stamina = 0
+            phase_deferred_denny = 0
+            phase_deferred_agent_exp = 0
+            phase_deferred_weapon_exp = 0
+            phase_hard_fulfilled = True
+            phase_fulfilled = True
+            rank = 0
+
+            for priority_order, (resp, split) in enumerate(per_agent_phase_items, start=1):
+                avatar_id = resp.avatar_id
+                avatar_name = (resp.avatar_name or '').strip() or f'代理人#{avatar_id}'
+                missing_name = next(
+                    (issue.avatar_name or avatar_name for issue in resp.cost_issues if issue.phase_key == phase_key),
+                    '',
+                )
+                if missing_name and missing_name not in missing_agents:
+                    missing_agents.append(missing_name)
+                items = split[phase_key]
+                has_demand = self._phase_has_demand(items, opts)
+                if not has_demand and not missing_name:
+                    continue
+
+                phase_agents.add(avatar_id)
+                rank += 1
+                global_seq += 1
+                stage_key = f'{phase_key}:agent:{avatar_id}'
+                if stage_key in used_stage_keys:
+                    stage_key = f'{stage_key}:{global_seq}'
+                used_stage_keys.add(stage_key)
+                stage_ctx = _StageContext(
+                    stage_order=global_seq,
+                    stage_key=stage_key,
+                    stage_label=f'#{priority_order} {avatar_name}',
+                    avatar_id=avatar_id,
+                    avatar_name=avatar_name,
+                )
+                need_by_id, meta_by_id = merge_material_lists((items,))
+                outcome = scheduler.plan_stage(
+                    stage_ctx,
+                    need_by_id,
+                    meta_by_id,
+                    deep_policy=deep_policy,
+                )
+                summary.charge_plan_entries.extend(outcome.charge_entries)
+                summary.notorious_hunt_entries.extend(outcome.hunt_entries)
+
+                for note in outcome.unplanned_notes:
+                    if note not in phase_notes:
+                        phase_notes.append(note)
+                fulfilled = outcome.already_fulfilled and not outcome.unplanned_notes and not missing_name
+                phase_fulfilled = phase_fulfilled and fulfilled
+                if not outcome.hard_material_fulfilled:
+                    phase_hard_fulfilled = False
+                phase_stamina += outcome.stamina
+                phase_deferred_denny += outcome.deferred_denny_lack
+                phase_deferred_agent_exp += outcome.deferred_agent_exp_lack
+                phase_deferred_weapon_exp += outcome.deferred_weapon_exp_lack
+                cumulative_stamina += outcome.stamina
+
+                summary.phase_avatar_stages.append(
+                    AgentPlanStage(
+                        order=rank,
+                        priority_order=priority_order,
+                        stage_key=stage_key,
+                        avatar_id=avatar_id,
+                        avatar_name=avatar_name,
+                        total_stamina=outcome.stamina,
+                        estimated_days=round(outcome.stamina / daily, 1),
+                        cumulative_stamina=cumulative_stamina,
+                        cumulative_days=round(cumulative_stamina / daily, 1),
+                        deferred_denny_lack=outcome.deferred_denny_lack,
+                        deferred_agent_exp_lack=outcome.deferred_agent_exp_lack,
+                        deferred_weapon_exp_lack=outcome.deferred_weapon_exp_lack,
+                        already_fulfilled=fulfilled,
+                        hard_material_fulfilled=outcome.hard_material_fulfilled,
+                        stage_label=stage_ctx.stage_label,
+                        phase_key=phase_key,
+                        unplanned_note='；'.join(outcome.unplanned_notes),
+                        missing_agents=[missing_name] if missing_name else [],
                     )
+                )
+
+            summary.agent_stages.append(
+                AgentPlanStage(
+                    order=order,
+                    stage_key=phase_key,
+                    avatar_id=0,
+                    avatar_name='',
+                    total_stamina=phase_stamina,
+                    estimated_days=round(phase_stamina / daily, 1),
+                    cumulative_stamina=cumulative_stamina,
+                    cumulative_days=round(cumulative_stamina / daily, 1),
+                    deferred_denny_lack=phase_deferred_denny,
+                    deferred_agent_exp_lack=phase_deferred_agent_exp,
+                    deferred_weapon_exp_lack=phase_deferred_weapon_exp,
+                    already_fulfilled=phase_fulfilled and not missing_agents and not phase_notes,
+                    hard_material_fulfilled=phase_hard_fulfilled,
+                    stage_label=phase_label,
+                    phase_key=phase_key,
+                    agent_count=len(phase_agents),
+                    missing_agents=missing_agents,
+                    unplanned_note='；'.join(phase_notes),
+                )
+            )
+
+        scheduler.finish_deferred()
 
     def _finalize_summary(self, summary: PlanCalculationSummary, opts: PlannerOptions) -> None:
         summary.charge_plan_entries.sort(

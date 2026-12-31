@@ -10,6 +10,8 @@ from .core.models import (
     CommonResourcePriority,
     DeepPursuitScope,
     DropRateMode,
+    PhaseDennyPriority,
+    PhaseOrder,
     PlannerOptions,
     PlanScheduleMode,
     PlanWriteMode,
@@ -113,6 +115,29 @@ class CultivatePlannerConfig(ApplicationConfig):
         valid = {m.value for m in CommonResourcePriority}
         resolved = value if value in valid else CommonResourcePriority.DENNY_GLOBAL_LAST.value
         self.update('common_resource_priority', resolved)
+
+    @property
+    def phase_order(self) -> str:
+        raw = str(self.get('phase_order', PhaseOrder.AVATAR_SKILL_WEAPON.value))
+        return raw if raw in (m.value for m in PhaseOrder) else PhaseOrder.AVATAR_SKILL_WEAPON.value
+
+    @phase_order.setter
+    def phase_order(self, value: str) -> None:
+        valid = {m.value for m in PhaseOrder}
+        self.update('phase_order', value if value in valid else PhaseOrder.AVATAR_SKILL_WEAPON.value)
+
+    @property
+    def phase_denny_priority(self) -> str:
+        raw = str(self.get('phase_denny_priority', PhaseDennyPriority.FOLLOW_PHASE.value))
+        return raw if raw in (m.value for m in PhaseDennyPriority) else PhaseDennyPriority.FOLLOW_PHASE.value
+
+    @phase_denny_priority.setter
+    def phase_denny_priority(self, value: str) -> None:
+        valid = {m.value for m in PhaseDennyPriority}
+        self.update(
+            'phase_denny_priority',
+            value if value in valid else PhaseDennyPriority.FOLLOW_PHASE.value,
+        )
 
     @property
     def weekly_free_hunt_quota(self) -> int:
@@ -256,5 +281,15 @@ class CultivatePlannerConfig(ApplicationConfig):
                 CardSplitStrategy(self.card_split_strategy)
                 if self.card_split_strategy in (m.value for m in CardSplitStrategy)
                 else CardSplitStrategy.AUTO_DAILY
+            ),
+            phase_order=(
+                PhaseOrder(self.phase_order)
+                if self.phase_order in (m.value for m in PhaseOrder)
+                else PhaseOrder.AVATAR_SKILL_WEAPON
+            ),
+            phase_denny_priority=(
+                PhaseDennyPriority(self.phase_denny_priority)
+                if self.phase_denny_priority in (m.value for m in PhaseDennyPriority)
+                else PhaseDennyPriority.FOLLOW_PHASE
             ),
         )

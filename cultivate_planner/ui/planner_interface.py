@@ -78,6 +78,8 @@ from ..core.models import (
     COMBAT_SIM_STAMINA_PER_CARD,
     CORE_SKILL_LABELS,
     NORMAL_SKILL_TYPES,
+    PHASE_BY_ORDER,
+    PHASE_LABELS,
     AgentPlanStage,
     CardSplitStrategy,
     CommonResourcePriority,
@@ -86,6 +88,8 @@ from ..core.models import (
     DropRateMode,
     DungeonFarmEntry,
     MaterialShortfall,
+    PhaseDennyPriority,
+    PhaseOrder,
     PlanCalculationSummary,
     PlannerOptions,
     PlanScheduleMode,
@@ -116,6 +120,8 @@ from .styles import (
     LevelProgressCell,
     MaterialNameCell,
     NoticeBanner,
+    PhaseOrderEditor,
+    PlanPhaseStrip,
     PlanProgressCell,
     PlanProgressStrip,
     PlanStageHeaderWidget,
@@ -177,12 +183,50 @@ WEAPON_POLICY_OPTIONS: tuple[tuple[str, str], ...] = (
 SCHEDULE_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
     ('合并总算（按副本优先级）', PlanScheduleMode.AGGREGATE.value),
     ('按代理人顺位（逐位完成）', PlanScheduleMode.SEQUENTIAL_AGENT.value),
+    ('按养成阶段（阶段与角色顺序可调）', PlanScheduleMode.PHASE.value),
 )
 
 SCHEDULE_MODE_LABELS: dict[str, str] = {
     PlanScheduleMode.AGGREGATE.value: '合并总算',
     PlanScheduleMode.SEQUENTIAL_AGENT.value: '按代理人顺位',
+    PlanScheduleMode.PHASE.value: '按养成阶段',
 }
+
+# 支持“分段展示”的排程模式（按代理人顺位 / 按养成阶段）；与是否允许拖拽角色顺位是两件事
+STAGED_SCHEDULE_MODES: tuple[PlanScheduleMode, ...] = (
+    PlanScheduleMode.SEQUENTIAL_AGENT,
+    PlanScheduleMode.PHASE,
+)
+
+PHASE_ORDER_ITEMS: tuple[tuple[str, str], ...] = tuple(
+    (phase_key, PHASE_LABELS[phase_key])
+    for phase_key in PHASE_BY_ORDER[PhaseOrder.AVATAR_SKILL_WEAPON]
+)
+
+_PHASE_ORDER_BY_KEYS: dict[tuple[str, ...], PhaseOrder] = {
+    tuple(phase_keys): order for order, phase_keys in PHASE_BY_ORDER.items()
+}
+
+PHASE_ORDER_LABELS: dict[str, str] = {
+    PhaseOrder.AVATAR_SKILL_WEAPON.value: '等级→技能核心→音擎',
+    PhaseOrder.AVATAR_WEAPON_SKILL.value: '等级→音擎→技能核心',
+    PhaseOrder.SKILL_AVATAR_WEAPON.value: '技能核心→等级→音擎',
+    PhaseOrder.SKILL_WEAPON_AVATAR.value: '技能核心→音擎→等级',
+    PhaseOrder.WEAPON_AVATAR_SKILL.value: '音擎→等级→技能核心',
+    PhaseOrder.WEAPON_SKILL_AVATAR.value: '音擎→技能核心→等级',
+}
+
+PHASE_DENNY_OPTIONS: tuple[tuple[str, str], ...] = (
+    ('跟随阶段（推荐）', PhaseDennyPriority.FOLLOW_PHASE.value),
+    ('仅丁尼全局沉底', PhaseDennyPriority.DENNY_GLOBAL_LAST.value),
+)
+
+PHASE_DENNY_LABELS: dict[str, str] = {
+    PhaseDennyPriority.FOLLOW_PHASE.value: '丁尼跟随阶段',
+    PhaseDennyPriority.DENNY_GLOBAL_LAST.value: '仅丁尼全局沉底',
+}
+
+PHASE_ORDER_GLYPHS: tuple[str, ...] = ('①', '②', '③', '④', '⑤')
 
 COMMON_PRIORITY_OPTIONS: tuple[tuple[str, str], ...] = (
     ('仅丁尼全局沉底（推荐）', CommonResourcePriority.DENNY_GLOBAL_LAST.value),
@@ -377,7 +421,7 @@ def aggregate_plan_entries(summary: PlanCalculationSummary) -> list[_AggregatedD
         *((entry.stage_order, 0, idx, entry) for idx, entry in enumerate(summary.charge_plan_entries)),
         *((entry.stage_order, 1, idx, entry) for idx, entry in enumerate(summary.notorious_hunt_entries)),
     ]
-    if summary.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT:
+    if summary.schedule_mode in STAGED_SCHEDULE_MODES:
         tagged.sort(key=lambda item: (item[0], item[1], item[2]))
 
     for _, _, idx, entry in tagged:
@@ -668,6 +712,28 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         strategy_row.addWidget(self.preset_btn)
         v.addLayout(strategy_row)
 
+        # 阶段模式专属快捷选项行（仅「按养成阶段」时显示）
+        self.phase_quick_row = QWidget(card)
+        self.phase_quick_row.setStyleSheet('background: transparent; border: none;')
+        pql = QHBoxLayout(self.phase_quick_row)
+        pql.setContentsMargins(0, 0, 0, 0)
+        pql.setSpacing(6)
+        pql.addWidget(CaptionLabel('阶段顺序：', self.phase_quick_row))
+        self.phase_order_quick_editor = PhaseOrderEditor(PHASE_ORDER_ITEMS, self.phase_quick_row)
+        pql.addWidget(self.phase_order_quick_editor)
+        div_phase_quick = make_vdivider(self.phase_quick_row, height=18)
+        self._dividers.append(div_phase_quick)
+        pql.addWidget(div_phase_quick)
+        pql.addWidget(CaptionLabel('丁尼：', self.phase_quick_row))
+        self.phase_denny_quick_combo = ComboBox(self.phase_quick_row)
+        for lbl, val in PHASE_DENNY_OPTIONS:
+            self.phase_denny_quick_combo.addItem(lbl, userData=val)
+        self.phase_denny_quick_combo.setMinimumWidth(132)
+        pql.addWidget(self.phase_denny_quick_combo)
+        pql.addStretch(1)
+        v.addWidget(self.phase_quick_row)
+        self.phase_quick_row.setVisible(False)
+
         # 工具栏第 2 行：快捷勾选 + 搜索框
         action_row = QHBoxLayout()
         action_row.setSpacing(6)
@@ -888,6 +954,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.plan_meta_label.setWordWrap(True)
         v.addWidget(self.plan_meta_label)
 
+        self.plan_phase_strip = PlanPhaseStrip(card)
+        v.addWidget(self.plan_phase_strip)
+
         self.plan_table = TableWidget(card)
         self.plan_table.setColumnCount(6)
         self.plan_table.setHorizontalHeaderLabels(
@@ -1088,6 +1157,17 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         split_status_lay.addStretch(1)
         g1.addWidget(split_status_wrap, 3, 4)
 
+        g1.addWidget(self._make_setting_label('阶段顺序：', calc_card), 4, 0)
+        self.phase_order_editor = PhaseOrderEditor(PHASE_ORDER_ITEMS, calc_card)
+        g1.addWidget(self.phase_order_editor, 4, 1)
+
+        g1.addWidget(self._make_setting_label('阶段丁尼：', calc_card), 4, 3)
+        self.phase_denny_combo = ComboBox(calc_card)
+        for lbl, val in PHASE_DENNY_OPTIONS:
+            self.phase_denny_combo.addItem(lbl, userData=val)
+        self.phase_denny_combo.setMinimumWidth(180)
+        g1.addWidget(self.phase_denny_combo, 4, 4)
+
         cv.addLayout(g1)
 
         self.common_priority_hint_label = CaptionLabel(
@@ -1210,6 +1290,18 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         # 绑定设置变更事件
         self.schedule_mode_combo.currentIndexChanged.connect(self._on_settings_schedule_mode_changed)
+        self.phase_order_quick_editor.order_changed.connect(
+            lambda _order: self._on_phase_option_changed('order_quick')
+        )
+        self.phase_order_editor.order_changed.connect(
+            lambda _order: self._on_phase_option_changed('order')
+        )
+        self.phase_denny_quick_combo.currentIndexChanged.connect(
+            lambda _i=0: self._on_phase_option_changed('denny_quick')
+        )
+        self.phase_denny_combo.currentIndexChanged.connect(
+            lambda _i=0: self._on_phase_option_changed('denny')
+        )
         self.common_priority_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.weapon_policy_combo.currentIndexChanged.connect(self._on_settings_weapon_policy_changed)
         self.card_split_combo.currentIndexChanged.connect(self._on_settings_card_split_changed)
@@ -1242,6 +1334,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.notice_banner.refresh_theme()
         self.priority_summary_strip.refresh_theme()
         self.plan_progress_strip.refresh_theme()
+        self.plan_phase_strip.refresh_theme()
+        self.phase_order_editor.refresh_theme()
+        self.phase_order_quick_editor.refresh_theme()
         for card in self._priority_cards:
             card.refresh_theme()
         for div in self._dividers:
@@ -1348,6 +1443,28 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             return CommonResourcePriority(raw)
         return CommonResourcePriority.DENNY_GLOBAL_LAST
 
+    def _current_phase_order(self) -> PhaseOrder:
+        return _PHASE_ORDER_BY_KEYS.get(
+            tuple(self.phase_order_editor.order()),
+            PhaseOrder.AVATAR_SKILL_WEAPON,
+        )
+
+    def _set_phase_order_editors(self, order_value: str) -> None:
+        """按配置值同步快捷行与设置页的阶段顺序卡片（不触发重新核算信号）。"""
+        try:
+            order = PhaseOrder(str(order_value))
+        except ValueError:
+            order = PhaseOrder.AVATAR_SKILL_WEAPON
+        keys = PHASE_BY_ORDER[order]
+        self.phase_order_editor.set_order(keys)
+        self.phase_order_quick_editor.set_order(keys)
+
+    def _current_phase_denny_priority(self) -> PhaseDennyPriority:
+        raw = str(self.phase_denny_combo.currentData() or PhaseDennyPriority.FOLLOW_PHASE.value)
+        if raw in (m.value for m in PhaseDennyPriority):
+            return PhaseDennyPriority(raw)
+        return PhaseDennyPriority.FOLLOW_PHASE
+
     def _current_deep_pursuit_scope(self) -> DeepPursuitScope:
         raw = str(self.deep_pursuit_combo.currentData() or DeepPursuitScope.DISABLED.value)
         if raw in (m.value for m in DeepPursuitScope):
@@ -1355,11 +1472,21 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         else:
             scope = DeepPursuitScope.DISABLED
         if (
-            self._current_schedule_mode() == PlanScheduleMode.AGGREGATE
+            self._current_schedule_mode() != PlanScheduleMode.SEQUENTIAL_AGENT
             and scope == DeepPursuitScope.FIRST_AGENT
         ):
             return DeepPursuitScope.DISABLED
         return scope
+
+    def _persisted_deep_pursuit_scope_value(self) -> str:
+        """持久化深度追猎设置时保留顺位模式的 FIRST_AGENT 偏好，不被其它模式的降级值覆盖。"""
+        combo_raw = str(self.deep_pursuit_combo.currentData() or DeepPursuitScope.DISABLED.value)
+        if self._current_schedule_mode() == PlanScheduleMode.PHASE:
+            # 阶段模式不提供 FIRST_AGENT，但保留顺位模式原有的该偏好，切回顺位模式时恢复
+            stored = self._config.deep_pursuit_scope if self._config is not None else ''
+            if stored == DeepPursuitScope.FIRST_AGENT.value and combo_raw != DeepPursuitScope.ALL_AGENTS.value:
+                return stored
+        return combo_raw
 
     def _current_card_split_strategy(self) -> CardSplitStrategy:
         raw = str(self.card_split_combo.currentData() or CardSplitStrategy.AUTO_DAILY.value)
@@ -1388,25 +1515,45 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.card_split_status_badge.set_tone(tone)
         self.card_split_quick_combo.setToolTip(f'按每日 {daily} 电量核算：{text}')
 
-    def _is_priority_workbench_active(self) -> bool:
-        return (
-            self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
-            and self._target_filter_key == 'enabled'
+    def _supports_priority_order(self) -> bool:
+        """顺位模式与养成阶段模式都复用同一份「培养顺位」（阶段模式阶段内按此顺位逐个完成）。"""
+        return self._current_schedule_mode() in (
+            PlanScheduleMode.SEQUENTIAL_AGENT,
+            PlanScheduleMode.PHASE,
         )
+
+    def _is_priority_workbench_active(self) -> bool:
+        return self._supports_priority_order() and self._target_filter_key == 'enabled'
 
     def _sync_schedule_dependent_controls(self, preferred_deep_scope: str | None = None) -> None:
         """根据当前排程策略刷新联动控件状态（沉底策略可用性、深度追猎选项、顺位摘要条与工作台视图）。"""
-        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
+        mode = self._current_schedule_mode()
+        is_sequential = mode == PlanScheduleMode.SEQUENTIAL_AGENT
+        is_phase = mode == PlanScheduleMode.PHASE
 
         self.common_priority_combo.setEnabled(is_sequential)
         if is_sequential:
             self.common_priority_hint_label.setText(
                 '按代理人顺位模式下优先完成前序代理人材料；全局沉底资源将在全部顺位代理人硬材料完成后统一刷取。'
             )
+        elif is_phase:
+            self.common_priority_hint_label.setText(
+                '按养成阶段：阶段内按「培养顺位」逐个代理人扣库存、用共享余料并排本，阶段间按阶段顺序结转余料；丁尼使用独立的「阶段丁尼」选项，不改变顺位模式的沉底设置。'
+            )
         else:
             self.common_priority_hint_label.setText(
                 '合并总算模式已默认将丁尼排在副本队列末尾；切换为「按代理人顺位」后可配置通用资源沉底策略。'
             )
+
+        # 阶段模式专属控件的显示与可用性（顺位工作台与阶段分组互不混用）
+        self.phase_quick_row.setVisible(is_phase)
+        for widget in (
+            self.phase_order_editor,
+            self.phase_order_quick_editor,
+            self.phase_denny_combo,
+            self.phase_denny_quick_combo,
+        ):
+            widget.setEnabled(is_phase)
 
         target_dp = preferred_deep_scope
         if target_dp is None:
@@ -1425,7 +1572,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._set_combo_by_data(self.deep_pursuit_combo, target_dp)
         self.deep_pursuit_combo.blockSignals(False)
 
-        self.priority_summary_strip.setVisible(is_sequential)
+        self.priority_summary_strip.setVisible(is_sequential or is_phase)
         self.target_view_stack.setCurrentIndex(1 if self._is_priority_workbench_active() else 0)
 
     def _has_external_state_or_snapshot_change(self) -> bool:
@@ -1474,6 +1621,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
             self._set_combo_by_data(self.schedule_mode_combo, self._config.schedule_mode)
             self._set_combo_by_data(self.schedule_mode_quick_combo, self._config.schedule_mode)
+            self._set_phase_order_editors(self._config.phase_order)
+            self._set_combo_by_data(self.phase_denny_combo, self._config.phase_denny_priority)
+            self._set_combo_by_data(self.phase_denny_quick_combo, self._config.phase_denny_priority)
             self._set_combo_by_data(self.common_priority_combo, self._config.common_resource_priority)
             self._set_combo_by_data(self.weapon_policy_combo, self._config.weapon_policy)
             self._set_combo_by_data(self.weapon_policy_quick_combo, self._config.weapon_policy)
@@ -1527,6 +1677,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         if self._loading_ui or self._config is None:
             return
         self._config.schedule_mode = self._current_schedule_mode().value
+        self._config.phase_order = self._current_phase_order().value
+        self._config.phase_denny_priority = self._current_phase_denny_priority().value
         self._config.common_resource_priority = self._current_common_resource_priority().value
         self._config.weapon_policy = str(
             self.weapon_policy_combo.currentData() or WeaponPlanPolicy.SIGNATURE_ONLY.value
@@ -1543,7 +1695,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._config.include_denny = self.inc_denny_cb.isChecked()
         self._config.include_agent_exp = self.inc_agent_exp_cb.isChecked()
         self._config.include_weapon_exp = self.inc_weapon_exp_cb.isChecked()
-        self._config.deep_pursuit_scope = self._current_deep_pursuit_scope().value
+        self._config.deep_pursuit_scope = self._persisted_deep_pursuit_scope_value()
         self._config.auto_write_on_run = self.auto_write_cb.isChecked()
 
     def _apply_schedule_mode_change(self, val: Any, *, from_quick: bool) -> None:
@@ -1555,7 +1707,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 self._set_combo_by_data(self.schedule_mode_combo, val)
             else:
                 self._set_combo_by_data(self.schedule_mode_quick_combo, val)
-            self._sync_schedule_dependent_controls()
+            self._sync_schedule_dependent_controls(
+                preferred_deep_scope=(self._config.deep_pursuit_scope if self._config else None)
+            )
         finally:
             self._loading_ui = False
 
@@ -1570,6 +1724,27 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
     def _on_settings_schedule_mode_changed(self) -> None:
         self._apply_schedule_mode_change(self.schedule_mode_combo.currentData(), from_quick=False)
+
+    def _on_phase_option_changed(self, source: str) -> None:
+        """阶段模式专属选项（阶段顺序 / 阶段丁尼）快捷与设置入口双向同步。"""
+        if self._loading_ui:
+            return
+        self._loading_ui = True
+        try:
+            if source == 'order_quick':
+                self.phase_order_editor.set_order(self.phase_order_quick_editor.order())
+            elif source == 'order':
+                self.phase_order_quick_editor.set_order(self.phase_order_editor.order())
+            elif source == 'denny_quick':
+                self._set_combo_by_data(self.phase_denny_combo, self.phase_denny_quick_combo.currentData())
+            elif source == 'denny':
+                self._set_combo_by_data(self.phase_denny_quick_combo, self.phase_denny_combo.currentData())
+        finally:
+            self._loading_ui = False
+        self._save_strategy_config()
+        self._refresh_plan_meta()
+        if self._snapshot is not None:
+            self.recalculate_from_snapshot()
 
     def _on_quick_weapon_policy_changed(self) -> None:
         if self._loading_ui:
@@ -1700,6 +1875,10 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 '仅丁尼全局沉底',
             )
             sched_txt = f'策略：{sched_lbl}（{common_lbl}）'
+        elif sched_mode == PlanScheduleMode.PHASE:
+            order_lbl = PHASE_ORDER_LABELS.get(self._current_phase_order().value, '')
+            denny_lbl = PHASE_DENNY_LABELS.get(self._current_phase_denny_priority().value, '')
+            sched_txt = f'策略：{sched_lbl}（{order_lbl} · {denny_lbl} · 阶段内按角色顺位）'
         else:
             sched_txt = f'策略：{sched_lbl}'
         dp_txt = DEEP_PURSUIT_LABELS.get(
@@ -2171,9 +2350,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         return ' · '.join(parts)
 
     def _refresh_priority_summary_strip(self) -> None:
-        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
-        self.priority_summary_strip.setVisible(is_sequential)
-        if not is_sequential:
+        supported = self._supports_priority_order()
+        self.priority_summary_strip.setVisible(supported)
+        if not supported:
             return
 
         av_map = {a.avatar_id: a for a in (self._snapshot.avatars if self._snapshot else [])}
@@ -2206,13 +2385,13 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
 
     def _sync_target_table_rank_badges(self) -> None:
-        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
-        rank_map = self._enabled_rank_map() if is_sequential else {}
+        supported = self._supports_priority_order()
+        rank_map = self._enabled_rank_map() if supported else {}
         for tidx, handle in self._target_row_handles.items():
             if 0 <= tidx < len(self._state.targets):
                 target = self._state.targets[tidx]
                 handle.agent_cell.set_rank(
-                    rank_map.get(target.avatar_id) if (is_sequential and target.enabled) else None
+                    rank_map.get(target.avatar_id) if (supported and target.enabled) else None
                 )
 
     def _clear_priority_workbench_items(self) -> None:
@@ -2759,8 +2938,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         self._update_target_counters_and_pills()
 
-        is_sequential = self._current_schedule_mode() == PlanScheduleMode.SEQUENTIAL_AGENT
-        rank_map = self._enabled_rank_map() if is_sequential else {}
+        rank_map = self._enabled_rank_map() if self._supports_priority_order() else {}
 
         self._target_row_handles.clear()
         self.target_table.setUpdatesEnabled(False)
@@ -2811,7 +2989,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                     fulfilled=fulfilled,
                     muted=muted,
                     tooltip=boss_tip,
-                    rank_order=(rank_map.get(target.avatar_id) if (is_sequential and target.enabled) else None),
+                    rank_order=rank_map.get(target.avatar_id),
                 )
                 self.target_table.setCellWidget(r, 1, agent_cell)
 
@@ -3040,6 +3218,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                     f'当前体力计划共生成 {cp_cnt} 条（超过 {CHARGE_PLAN_SOFT_LIMIT} 条），写入后 OneDragon 体力计划页卡片较多。'
                     '可在「核算与写入设置」中切换「丁尼与经验全局沉底」，或暂取消勾选靠后代理人分批推进（取消勾选不会丢失已排顺位）。'
                 )
+            elif summary.schedule_mode == PlanScheduleMode.PHASE:
+                notice_lines.append(
+                    f'当前体力计划共生成 {cp_cnt} 条（超过 {CHARGE_PLAN_SOFT_LIMIT} 条），写入后 OneDragon 体力计划页卡片较多。'
+                    '可在「核算与写入设置」中调整阶段顺序、阶段丁尼或模拟室拆卡策略以减少条目。'
+                )
             else:
                 notice_lines.append(
                     f'当前体力计划共生成 {cp_cnt} 条（超过 {CHARGE_PLAN_SOFT_LIMIT} 条），写入后 OneDragon 体力计划页卡片较多，建议按需分批勾选代理人。'
@@ -3081,10 +3264,12 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             f'{cp_stages} 个关卡 · 模拟 {sim_cnt} / 挑战 {exp_cnt} / 追猎 {dp_cnt}',
         )
         nh_runs = sum(e.plan_times for e in nh_entries)
-        self.kpi_hunt.set_value(
-            f'{nh_cnt} 条',
-            f'每周免费额度共 {nh_runs} 场' if nh_cnt else '暂无周本缺口',
-        )
+        deep_runs = sum(entry.plan_times for entry in cp_entries if entry.category_name == '恶名狩猎')
+        hunt_detail = '暂无周本缺口'
+        if nh_runs:
+            policy = f'含追猎 {deep_runs} 场' if deep_runs else '按周免费刷取'
+            hunt_detail = f'共需 {nh_runs} 场 · {policy}'
+        self.kpi_hunt.set_value(f'{nh_cnt} 条', hunt_detail)
 
         # 刷新分段导航徽标
         if 'plans' in self.pivot.items:
@@ -3103,6 +3288,260 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._refresh_plan_meta(agg_rows=agg_rows)
         self._render_material_table()
 
+    # ─── 按养成阶段：阶段摘要与分组头 ─────────────────────────
+
+    def _phase_stage_status_badge(
+        self,
+        stage: AgentPlanStage,
+        stage_rows: list[_AggregatedDungeon],
+    ) -> tuple[str, str]:
+        """阶段表格分组头右侧状态徽章：区分无需培养 / 材料已齐 / 待刷取 / 数据不完整等。"""
+        has_entries = any(r.total_runs > 0 for r in stage_rows)
+        if stage.missing_agents:
+            return '数据不完整', 'amber'
+        if stage.unplanned_note:
+            return ('部分资源未纳入', 'amber') if has_entries else (stage.unplanned_note, 'amber')
+        if has_entries:
+            return '', 'muted'
+        if stage.agent_count == 0:
+            return '无需培养', 'muted'
+        if (
+            stage.deferred_denny_lack > 0
+            and self._current_phase_denny_priority() == PhaseDennyPriority.DENNY_GLOBAL_LAST
+        ):
+            return '丁尼已排至末尾', 'amber'
+        return '材料已齐', 'green'
+
+    def _phase_progress_warning(self, refs: list[tuple[str, int]]) -> str:
+        all_skipped = bool(refs)
+        for target_plan, index in refs:
+            progress = self._progress_report.entry_progress(target_plan, index)
+            all_skipped = all_skipped and progress.skipped
+            if not progress.matched and not progress.skipped and progress.plan_id:
+                return '进度未匹配'
+        return '已跳过' if all_skipped else ''
+
+    def _phase_overview_status(
+        self,
+        stage: AgentPlanStage,
+        stage_rows: list[_AggregatedDungeon],
+    ) -> tuple[str, str]:
+        """阶段总览条每行右侧状态（含执行进度）。"""
+        has_entries = any(r.total_runs > 0 for r in stage_rows)
+        if has_entries:
+            stage_refs = [ref for row in stage_rows for ref in row.entry_refs]
+            warning = self._phase_progress_warning(stage_refs)
+            executed, planned, tracked = self._progress_report.sum_refs(
+                stage_refs, dedup_deep_pursuit=True,
+            )
+            if warning:
+                base_text, base_tone = warning, 'amber'
+            elif tracked and planned > 0:
+                if executed >= planned:
+                    base_text, base_tone = '已完成', 'green'
+                elif executed > 0:
+                    base_text, base_tone = f'已执行 {executed}/{planned} 场', 'blue'
+                else:
+                    base_text, base_tone = f'待刷取（0/{planned} 场）', 'blue'
+            else:
+                base_text, base_tone = '待刷取', 'blue'
+            if stage.missing_agents:
+                return f'{base_text} · 数据不完整', 'amber'
+            if stage.unplanned_note:
+                return f'{base_text} · 部分未纳入', 'amber'
+            return base_text, base_tone
+        if stage.missing_agents:
+            return '数据不完整', 'amber'
+        if stage.unplanned_note:
+            return ('部分资源未纳入', 'amber')
+        if stage.agent_count == 0:
+            return '无需培养', 'muted'
+        if (
+            stage.deferred_denny_lack > 0
+            and self._current_phase_denny_priority() == PhaseDennyPriority.DENNY_GLOBAL_LAST
+        ):
+            return '丁尼已排至末尾', 'amber'
+        return '材料已齐', 'green'
+
+    def _refresh_phase_strip(
+        self,
+        summary: PlanCalculationSummary,
+        all_agg: list[_AggregatedDungeon],
+    ) -> None:
+        if summary.schedule_mode != PlanScheduleMode.PHASE or not summary.agent_stages:
+            self.plan_phase_strip.setVisible(False)
+            return
+        rows_by_stage: dict[str, list[_AggregatedDungeon]] = {}
+        seg_to_phase = {seg.stage_key: seg.phase_key for seg in summary.phase_avatar_stages}
+        for row in all_agg:
+            key = row.stage_key
+            phase_group = key if key in PHASE_LABELS else seg_to_phase.get(key, key)
+            rows_by_stage.setdefault(phase_group, []).append(row)
+        daily = max(1, int(self._config.daily_stamina if self._config else 240))
+        overview_rows: list[tuple[str, str, str, str, str, str]] = []
+        for st in summary.agent_stages:
+            if st.stage_key == DEFERRED_STAGE_KEY or not st.phase_key:
+                continue
+            srows = rows_by_stage.get(st.stage_key, [])
+            status_text, status_tone = self._phase_overview_status(st, srows)
+            glyph = (
+                PHASE_ORDER_GLYPHS[st.order - 1]
+                if 1 <= st.order <= len(PHASE_ORDER_GLYPHS)
+                else f'阶段{st.order}'
+            )
+            hunt_runs = sum(r.total_runs for r in srows if r.target_plan == 'notorious_hunt')
+            if st.total_stamina > 0:
+                stamina_txt = f'{st.total_stamina:,} 电量'
+            elif hunt_runs > 0:
+                stamina_txt = f'免费周本 {hunt_runs} 场'
+            else:
+                stamina_txt = '0 电量'
+            overview_rows.append(
+                (
+                    glyph,
+                    st.stage_label or PHASE_LABELS.get(st.phase_key, ''),
+                    f'{st.agent_count} 位',
+                    stamina_txt,
+                    status_text,
+                    status_tone,
+                )
+            )
+        deferred_rows = [r for r in all_agg if r.stage_key == DEFERRED_STAGE_KEY]
+        if summary.total_stamina > 0:
+            total_txt = (
+                f'合计 {summary.total_stamina:,} 电量 · 按每日 {daily} 电量估算约 {summary.estimated_days} 天'
+            )
+            if deferred_rows:
+                total_txt += ' · 含末尾沉底丁尼'
+        else:
+            total_txt = f'合计 0 电量 · 当前无需额外电量 · 按每日 {daily} 电量估算'
+        self.plan_phase_strip.set_phases(overview_rows, total_txt)
+        self.plan_phase_strip.setVisible(True)
+
+    def _build_phase_stage_header(
+        self,
+        stage: AgentPlanStage,
+        stage_rows: list[_AggregatedDungeon],
+        progress_text: str,
+        progress_tone: str,
+    ) -> PlanStageHeaderWidget:
+        status_text, status_tone = self._phase_stage_status_badge(stage, stage_rows)
+        has_entries = any(r.total_runs > 0 for r in stage_rows)
+        hunt_runs = sum(r.total_runs for r in stage_rows if r.target_plan == 'notorious_hunt')
+        subtitle_parts = [f'{stage.agent_count} 位代理人']
+        if stage.missing_agents:
+            subtitle_parts.append(f'缺失数据：{"、".join(stage.missing_agents)}')
+        elif stage.unplanned_note and not has_entries:
+            subtitle_parts.append(stage.unplanned_note)
+
+        if stage.total_stamina > 0:
+            metrics_text = f'本段 {stage.total_stamina:,} 电量'
+            if hunt_runs > 0:
+                metrics_text += f' · 周本共需 {hunt_runs} 场'
+            metrics_text += f' · 累计第 {stage.cumulative_days} 天'
+            accent_tone = 'blue'
+        elif hunt_runs > 0:
+            metrics_text = f'仅每周免费周本 {hunt_runs} 场 · 累计第 {stage.cumulative_days} 天'
+            accent_tone = 'cyan'
+        else:
+            metrics_text = f'本段 0 电量 · 累计第 {stage.cumulative_days} 天'
+            accent_tone = 'green' if (stage.agent_count > 0 and not stage.missing_agents and not stage.unplanned_note) else 'muted'
+        if status_text in ('丁尼已排至末尾', '部分资源未纳入', '数据不完整') and not has_entries:
+            accent_tone = 'amber'
+
+        widget = PlanStageHeaderWidget(
+            lead_badge=f'阶段{stage.order}',
+            lead_tone='blue' if stage.order == 1 else 'cyan',
+            title=stage.stage_label or PHASE_LABELS.get(stage.phase_key, f'阶段{stage.order}'),
+            subtitle=' · '.join(subtitle_parts),
+            status_text=status_text,
+            status_tone=status_tone,
+            metrics_text=metrics_text,
+            accent_tone=accent_tone,
+            progress_text=progress_text,
+            progress_tone=progress_tone,
+        )
+        if stage.unplanned_note:
+            tooltip = stage.unplanned_note
+            if widget.status_badge is not None:
+                widget.status_badge.setToolTip(tooltip)
+            widget.setToolTip(tooltip)
+        return widget
+
+    def _build_phase_avatar_stage_header(
+        self,
+        stage: AgentPlanStage,
+        stage_rows: list[_AggregatedDungeon],
+        progress_text: str,
+        progress_tone: str,
+    ) -> PlanStageHeaderWidget:
+        """阶段模式下阶段内按角色顺位的一段（二级分组头）。"""
+        has_entries = any(r.total_runs > 0 for r in stage_rows)
+        hunt_runs = sum(r.total_runs for r in stage_rows if r.target_plan == 'notorious_hunt')
+        phase_lbl = PHASE_LABELS.get(stage.phase_key, f'阶段{stage.order}')
+        priority_order = stage.priority_order or stage.order
+        subtitle = f'{phase_lbl} · 培养顺位第 {priority_order} 位'
+
+        status_text = ''
+        status_tone = 'muted'
+        if stage.missing_agents:
+            status_text, status_tone = '数据不完整', 'amber'
+        elif stage.unplanned_note:
+            status_text, status_tone = '部分资源未纳入', 'amber'
+        elif not has_entries:
+            if (
+                stage.deferred_denny_lack > 0
+                and self._current_phase_denny_priority() == PhaseDennyPriority.DENNY_GLOBAL_LAST
+            ):
+                status_text = '丁尼已排至末尾'
+                status_tone = 'amber'
+            elif stage.hard_material_fulfilled or stage.already_fulfilled:
+                status_text = '材料已齐'
+                status_tone = 'green'
+
+        if stage.total_stamina > 0:
+            metrics_text = f'本段 {stage.total_stamina:,} 电量'
+            if hunt_runs > 0:
+                metrics_text += f' · 周本共需 {hunt_runs} 场'
+            metrics_text += f' · 累计第 {stage.cumulative_days} 天'
+            accent_tone = 'blue'
+        elif hunt_runs > 0:
+            metrics_text = f'仅每周免费周本 {hunt_runs} 场 · 累计第 {stage.cumulative_days} 天'
+            accent_tone = 'cyan'
+        elif status_text == '丁尼已排至末尾':
+            metrics_text = f'硬材料已齐 · 累计第 {stage.cumulative_days} 天'
+            accent_tone = 'amber'
+        else:
+            metrics_text = f'本段 0 电量 · 累计第 {stage.cumulative_days} 天'
+            accent_tone = 'green' if (stage.hard_material_fulfilled and not stage.missing_agents and not stage.unplanned_note) else 'muted'
+        if status_text in ('丁尼已排至末尾', '部分资源未纳入', '数据不完整') and not has_entries:
+            accent_tone = 'amber'
+
+        widget = PlanStageHeaderWidget(
+            lead_badge=f'#{priority_order}',
+            lead_tone='blue' if priority_order == 1 else 'cyan',
+            title=stage.avatar_name or stage.stage_label or f'代理人#{stage.avatar_id}',
+            subtitle=subtitle,
+            status_text=status_text,
+            status_tone=status_tone,
+            metrics_text=metrics_text,
+            accent_tone=accent_tone,
+            progress_text=progress_text,
+            progress_tone=progress_tone,
+            sub_level=True,
+        )
+        tip_parts: list[str] = []
+        if stage.missing_agents:
+            tip_parts.append(f'缺少核心材料映射：{"、".join(stage.missing_agents)}')
+        if stage.unplanned_note:
+            tip_parts.append(stage.unplanned_note)
+        if tip_parts:
+            tooltip = '；'.join(tip_parts)
+            if widget.status_badge is not None:
+                widget.status_badge.setToolTip(tooltip)
+            widget.setToolTip(tooltip)
+        return widget
+
     def _build_stage_header_widget(
         self,
         stage_key: str,
@@ -3119,7 +3558,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         progress_text = ''
         progress_tone = 'muted'
-        if stage_tracked and stage_planned > 0:
+        if summary.schedule_mode == PlanScheduleMode.PHASE:
+            progress_text = self._phase_progress_warning(stage_refs)
+        if progress_text:
+            progress_tone = 'amber'
+        elif stage_tracked and stage_planned > 0:
             if stage_executed >= stage_planned:
                 progress_text = '已完成'
                 progress_tone = 'green'
@@ -3127,15 +3570,31 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 progress_text = f'{stage_executed}/{stage_planned} 场'
                 progress_tone = 'blue'
 
+        if (
+            summary.schedule_mode == PlanScheduleMode.PHASE
+            and stage_info is not None
+            and stage_key != DEFERRED_STAGE_KEY
+        ):
+            if stage_info.avatar_id > 0:
+                return self._build_phase_avatar_stage_header(
+                    stage_info, stage_rows, progress_text, progress_tone
+                )
+            return self._build_phase_stage_header(stage_info, stage_rows, progress_text, progress_tone)
+
         if stage_key == DEFERRED_STAGE_KEY or stage_info is None:
             stamina = sum(r.total_stamina for r in stage_rows)
             days = round(stamina / daily, 1)
             title = (stage_rows[0].stage_label if stage_rows else '') or '全局沉底 · 通用资源'
+            deferred_subtitle = (
+                '全部阶段完成后统一刷取'
+                if summary.schedule_mode == PlanScheduleMode.PHASE
+                else '全部顺位代理人硬材料完成后统一刷取'
+            )
             return PlanStageHeaderWidget(
                 lead_badge='全局沉底',
                 lead_tone='amber',
                 title=title,
-                subtitle='全部顺位代理人硬材料完成后统一刷取',
+                subtitle=deferred_subtitle,
                 metrics_text=f'本段 {stamina:,} 电量 · 约 {days} 天 · 全部累计 {summary.estimated_days} 天',
                 accent_tone='amber',
                 progress_text=progress_text,
@@ -3218,6 +3677,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.plan_table.setColumnHidden(4, not show_progress_col)
         if show_progress_col:
             self.plan_table.setColumnWidth(4, 108)
+        self._refresh_phase_strip(summary, all_agg)
 
         counts = {
             'all': len(all_agg),
@@ -3234,8 +3694,17 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         ]
 
         render_rows: list[tuple[str, Any]] = []
-        if summary.schedule_mode == PlanScheduleMode.SEQUENTIAL_AGENT:
+        if summary.schedule_mode in STAGED_SCHEDULE_MODES:
             stage_map = {st.stage_key: st for st in summary.agent_stages}
+            phase_header_rows: dict[str, list[_AggregatedDungeon]] = {}
+            if summary.schedule_mode == PlanScheduleMode.PHASE:
+                stage_map.update({st.stage_key: st for st in summary.phase_avatar_stages})
+                for row in all_agg:
+                    segment = stage_map.get(row.stage_key)
+                    if segment is not None and segment.phase_key:
+                        phase_header_rows.setdefault(segment.phase_key, []).append(row)
+                        if segment.avatar_id:
+                            phase_header_rows.setdefault(segment.stage_key, []).append(row)
             rows_by_stage: dict[str, list[_AggregatedDungeon]] = {}
             stage_order_keys: list[str] = []
             for row in visible:
@@ -3245,8 +3714,41 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 rows_by_stage[row.stage_key].append(row)
 
             ordered_display_keys: list[str] = []
-            if self._plan_filter_key == 'all':
-                seen_keys: set[str] = set()
+            seen_keys: set[str] = set()
+            if summary.schedule_mode == PlanScheduleMode.PHASE:
+                show_all = self._plan_filter_key == 'all'
+                for phase_st in summary.agent_stages:
+                    if phase_st.stage_key == DEFERRED_STAGE_KEY:
+                        continue
+                    phase_segs = [
+                        seg
+                        for seg in summary.phase_avatar_stages
+                        if seg.phase_key == phase_st.phase_key
+                    ]
+                    visible_segs: list[AgentPlanStage] = []
+                    for seg in phase_segs:
+                        seg_rows = rows_by_stage.get(seg.stage_key, [])
+                        has_deferred_only = (
+                            not seg.already_fulfilled
+                            and (
+                                seg.deferred_denny_lack > 0
+                                or seg.deferred_agent_exp_lack > 0
+                                or seg.deferred_weapon_exp_lack > 0
+                            )
+                        )
+                        if seg_rows or (show_all and (has_deferred_only or seg.unplanned_note or seg.missing_agents)):
+                            visible_segs.append(seg)
+                    if show_all or visible_segs:
+                        ordered_display_keys.append(phase_st.stage_key)
+                        seen_keys.add(phase_st.stage_key)
+                    for seg in visible_segs:
+                        ordered_display_keys.append(seg.stage_key)
+                        seen_keys.add(seg.stage_key)
+                for skey in stage_order_keys:
+                    if skey not in seen_keys:
+                        ordered_display_keys.append(skey)
+                        seen_keys.add(skey)
+            elif self._plan_filter_key == 'all':
                 for st in summary.agent_stages:
                     has_rows = st.stage_key in rows_by_stage
                     has_deferred_only = (
@@ -3270,10 +3772,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
             for skey in ordered_display_keys:
                 srows = rows_by_stage.get(skey, [])
+                stage_info = stage_map.get(skey)
                 header_widget = self._build_stage_header_widget(
                     stage_key=skey,
-                    stage_info=stage_map.get(skey),
-                    stage_rows=srows,
+                    stage_info=stage_info,
+                    stage_rows=phase_header_rows.get(skey, srows),
                     summary=summary,
                 )
                 render_rows.append(('header', header_widget))
