@@ -243,7 +243,7 @@ class _StagePoolScheduler:
     """分段排程共用的库存 / 余料 / 免费周本额度 / 全局沉底池化调度器。
 
     - 「按代理人顺位」：每个代理人的全部需求作为一段；
-    - 「按养成阶段」：每个阶段汇总全部已选代理人的该阶段需求作为一段。
+    - 「按养成阶段」：阶段为主序，阶段内按代理人顺位将每位代理人在该阶段的需求作为一段。
 
     调用方按执行顺序对每段调用 `plan_stage`：同一份真实库存只扣一次，前序余料
     与共享周本免费额度自动结转到后续阶段，余料不回写真实背包。
@@ -251,7 +251,7 @@ class _StagePoolScheduler:
 
     def __init__(
         self,
-        calc: 'CultivateCalculator',
+        calc: CultivateCalculator,
         opts: PlannerOptions,
         summary: PlanCalculationSummary,
         item_meta: dict[int, MaterialItem],
@@ -414,10 +414,8 @@ class _StagePoolScheduler:
                 add_note('含未开放材料，未纳入计划')
                 continue
             if sample_route.category == 'agent_exp' and not opts.include_agent_exp:
-                add_note('已关闭代理人经验刷取，经验书未纳入计划')
                 continue
             if sample_route.category == 'weapon_exp' and not opts.include_weapon_exp:
-                add_note('已关闭音擎经验刷取，音擎经验未纳入计划')
                 continue
 
             need_exp = sum(item.count * route.exp_value for item, route in items_and_routes)
@@ -579,7 +577,6 @@ class _StagePoolScheduler:
 
             if route.category == 'denny':
                 if not opts.include_denny:
-                    add_note('已关闭丁尼刷取，丁尼未纳入计划')
                     continue
                 if 'denny' in self.deferred_categories:
                     self.deferred_denny_need += item.count
@@ -784,8 +781,8 @@ class CultivateCalculator:
         - `AGGREGATE`（合并总算）：汇总全部需求后统一扣减一次库存并按副本优先级排程；
         - `SEQUENTIAL_AGENT`（按代理人顺位逐个完成）：按输入顺序串行扣减共享库存池与刷本余料，
           逐代理人分段排程，并支持丁尼（及可选经验书）全局沉底；
-        - `PHASE`（按养成阶段）：全体已选代理人的角色等级与突破需求先合并排程，再依次
-          技能与核心、音擎；阶段内按代理人顺位逐位扣库并序列排本，阶段间结转余料。
+        - `PHASE`（按养成阶段）：阶段为主序（角色等级与突破 / 技能与核心 / 音擎顺序可调），
+          阶段内按代理人顺位逐位扣库、结转余料并排本，阶段间共享库存与余料。
         """
         opts = options or PlannerOptions()
         summary = PlanCalculationSummary(schedule_mode=opts.schedule_mode)
@@ -1149,35 +1146,27 @@ class CultivateCalculator:
             PHASE_WEAPON_KEY: resp.weapon_consume,
         }
 
-    def _phase_demand_stats(
+    def _phase_has_demand(
         self,
         phase_items: list[MaterialItem],
         opts: PlannerOptions,
-    ) -> tuple[bool, list[str]]:
-        """判断阶段有效需求（选项生效后）并返回未纳入计划的资源说明。"""
+    ) -> bool:
+        """判断该阶段在当前基础专项纳入开关生效后是否存在有效材料需求。"""
         if opts.include_agent_exp and opts.include_weapon_exp and opts.include_denny:
-            return any(item.count > 0 for item in phase_items), []
-        has_demand = False
-        notes: list[str] = []
+            return any(item.count > 0 for item in phase_items)
         for mat in phase_items:
             if mat.count <= 0:
                 continue
             route = self.registry.resolve(mat.item_id, mat.name)
             category = route.category if route is not None else ''
             if category == 'agent_exp' and not opts.include_agent_exp:
-                if '已关闭代理人经验刷取，经验书未纳入计划' not in notes:
-                    notes.append('已关闭代理人经验刷取，经验书未纳入计划')
                 continue
             if category == 'weapon_exp' and not opts.include_weapon_exp:
-                if '已关闭音擎经验刷取，音擎经验未纳入计划' not in notes:
-                    notes.append('已关闭音擎经验刷取，音擎经验未纳入计划')
                 continue
             if category == 'denny' and not opts.include_denny:
-                if '已关闭丁尼刷取，丁尼未纳入计划' not in notes:
-                    notes.append('已关闭丁尼刷取，丁尼未纳入计划')
                 continue
-            has_demand = True
-        return has_demand, notes
+            return True
+        return False
 
     def _run_phase_planning(
         self,
@@ -1230,13 +1219,8 @@ class CultivateCalculator:
                 if missing_name and missing_name not in missing_agents:
                     missing_agents.append(missing_name)
                 items = split[phase_key]
-                has_demand, item_notes = self._phase_demand_stats(items, opts)
-                for note in item_notes:
-                    if note not in phase_notes:
-                        phase_notes.append(note)
-                    if note not in summary.warnings:
-                        summary.warnings.append(note)
-                if not has_demand:
+                has_demand = self._phase_has_demand(items, opts)
+                if not has_demand and not missing_name:
                     continue
 
                 phase_agents.add(avatar_id)

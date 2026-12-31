@@ -1571,8 +1571,8 @@ def test_phase_schedule_ui_controls_strip_headers_and_restart(tmp_path: Path, mo
         PlanScheduleMode,
     )
     from cultivate_planner.ui.planner_interface import (
-        CultivatePlannerInterface,
         DEEP_PURSUIT_OPTIONS_AGGREGATE,
+        CultivatePlannerInterface,
     )
     from cultivate_planner.ui.styles import PlanStageHeaderWidget
 
@@ -2041,7 +2041,8 @@ def test_phase_progress_counts_deep_pursuit_once(tmp_path: Path, monkeypatch) ->
         hunt.run_times = 3
         iface._refresh_live_progress(force=True)
         strip = iface.plan_phase_strip
-        assert _strip_status_by_title(strip, '技能与核心').startswith('已执行 3/4 场')
+        assert _strip_status_by_title(strip, '技能与核心') == '已执行 3/4 场'
+        assert not iface._last_summary.warnings
         for filter_key in ('charge_plan', 'notorious_hunt', 'all'):
             iface._on_plan_filter_clicked(filter_key)
             headers = [
@@ -2052,10 +2053,10 @@ def test_phase_progress_counts_deep_pursuit_once(tmp_path: Path, monkeypatch) ->
             assert [header.progress_badge.text() for header in headers] == ['3/4 场', '3/4 场']
         deep.run_times = 1
         iface._refresh_live_progress(force=True)
-        assert _strip_status_by_title(strip, '技能与核心').startswith('已完成')
+        assert _strip_status_by_title(strip, '技能与核心') == '已完成'
         hunt.mission_type_name = '已改配关卡'
         iface._refresh_live_progress(force=True)
-        assert _strip_status_by_title(strip, '技能与核心').startswith('进度未匹配')
+        assert _strip_status_by_title(strip, '技能与核心') == '进度未匹配'
     finally:
         iface.close()
         app.processEvents()
@@ -2069,7 +2070,7 @@ def test_layout_no_horizontal_overflow_at_common_window_sizes_all_modes(
 
     from cultivate_planner.core.models import PlanScheduleMode
 
-    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    app, iface, _configs = _build_headless_interface(tmp_path, monkeypatch)
     snap = _make_three_agent_shared_dungeon_snapshot()
     iface.show()
     app.processEvents()
@@ -2159,7 +2160,7 @@ def test_phase_schedule_priority_workbench_reorders_role_segments_and_persists(
     from cultivate_planner.ui.planner_interface import CultivatePlannerInterface
     from cultivate_planner.ui.styles import PlanStageHeaderWidget
 
-    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+    app, iface, _configs = _build_headless_interface(tmp_path, monkeypatch)
     snap = _make_three_agent_shared_dungeon_snapshot()
     iface.import_snapshot(snap)
     app.processEvents()
@@ -2237,5 +2238,28 @@ def test_phase_schedule_priority_workbench_reorders_role_segments_and_persists(
     assert [
         s.avatar_id for s in iface2._last_summary.phase_avatar_stages if s.phase_key == 'phase:avatar'
     ] == new_order
+
+    # 阶段顺序编辑器禁用态：选中后切出阶段模式应清除高亮并忽略点击，切主题无异常
+    iface2.phase_order_editor.click_chip('phase:skill')
+    assert iface2.phase_order_editor.selected_key() == 'phase:skill'
+    iface2._set_combo_by_data(iface2.schedule_mode_quick_combo, PlanScheduleMode.AGGREGATE.value)
+    app.processEvents()
+    assert not iface2.phase_order_editor.isEnabled()
+    assert iface2.phase_order_editor.selected_key() is None
+    before_order = iface2.phase_order_editor.order()
+    iface2.phase_order_editor.click_chip('phase:weapon')
+    assert iface2.phase_order_editor.selected_key() is None
+    assert iface2.phase_order_editor.order() == before_order
+    assert not iface2.phase_denny_quick_combo.isEnabled()
+
+    from qfluentwidgets import Theme, setTheme
+
+    setTheme(Theme.DARK)
+    iface2._on_theme_changed()
+    app.processEvents()
+    setTheme(Theme.LIGHT)
+    iface2._on_theme_changed()
+    app.processEvents()
+
     iface2.close()
     app.processEvents()

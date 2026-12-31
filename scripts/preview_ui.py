@@ -37,7 +37,9 @@ for _candidate in (
 def build_fake_ctx(work_dir: Path) -> SimpleNamespace:
     from one_dragon.utils import os_utils
     from zzz_od.application.charge_plan.charge_plan_config import ChargePlanConfig
-    from zzz_od.application.notorious_hunt.notorious_hunt_config import NotoriousHuntConfig
+    from zzz_od.application.notorious_hunt.notorious_hunt_config import (
+        NotoriousHuntConfig,
+    )
     from zzz_od.game_data.compendium import CompendiumService
 
     from cultivate_planner import const

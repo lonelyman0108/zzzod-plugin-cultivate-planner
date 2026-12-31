@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QFrame,
@@ -1680,11 +1680,13 @@ class PlanStageHeaderWidget(QFrame):
         accent_tone: str = 'blue',
         progress_text: str = '',
         progress_tone: str = 'muted',
+        sub_level: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName('plannerStageHeader')
         self._accent_tone = accent_tone
+        self._sub_level = sub_level
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1692,11 +1694,11 @@ class PlanStageHeaderWidget(QFrame):
 
         self._stripe = QFrame(self)
         self._stripe.setObjectName('plannerStageStripe')
-        self._stripe.setFixedWidth(4)
+        self._stripe.setFixedWidth(3 if sub_level else 4)
         outer.addWidget(self._stripe)
 
         body = QHBoxLayout()
-        body.setContentsMargins(10, 4, 16, 4)
+        body.setContentsMargins(18 if sub_level else 10, 4, 16, 4)
         body.setSpacing(8)
         body.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
@@ -1740,9 +1742,12 @@ class PlanStageHeaderWidget(QFrame):
     def refresh_theme(self) -> None:
         pal = get_palette()
         accent_spec = pal.tones.get(self._accent_tone, pal.tones['blue'])
+        header_bg = pal.card_bg if self._sub_level else pal.subtle_bg
+        title_size = '12.5px' if self._sub_level else '13px'
+        title_weight = '600' if self._sub_level else '700'
         self.setStyleSheet(
             f'QFrame#plannerStageHeader {{'
-            f' background-color: {pal.subtle_bg};'
+            f' background-color: {header_bg};'
             f' border-top: 1px solid {pal.subtle_border};'
             f' border-bottom: 1px solid {pal.subtle_border};'
             f' border-left: none; border-right: none;'
@@ -1753,7 +1758,7 @@ class PlanStageHeaderWidget(QFrame):
         )
         self.lead_badge.refresh_theme()
         self.title_label.setStyleSheet(
-            f'color: {pal.text_primary}; font-size: 13px; font-weight: 700; background: transparent; border: none;'
+            f'color: {pal.text_primary}; font-size: {title_size}; font-weight: {title_weight}; background: transparent; border: none;'
         )
         if self.subtitle_label is not None:
             self.subtitle_label.setStyleSheet(
@@ -1877,7 +1882,7 @@ class _PhaseOrderChip(QFrame):
         self,
         phase_key: str,
         label: str,
-        editor: 'PhaseOrderEditor',
+        editor: PhaseOrderEditor,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -1975,7 +1980,7 @@ class PhaseOrderEditor(QFrame):
 
     def click_chip(self, key: str) -> None:
         """点击阶段卡片：首次选中并高亮；再点另一张交换位置；再点自身取消选中。"""
-        if key not in self._keys:
+        if not self.isEnabled() or key not in self._keys:
             return
         if self._selected_key is None:
             self._selected_key = key
@@ -1991,6 +1996,14 @@ class PhaseOrderEditor(QFrame):
         self._selected_key = None
         self._relayout()
         self.order_changed.emit(list(self._keys))
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            if not self.isEnabled() and self._selected_key is not None:
+                self._selected_key = None
+                self._refresh_selection()
+            self.refresh_theme()
 
     def _refresh_selection(self) -> None:
         for key, chip in self._chips.items():
@@ -2011,21 +2024,29 @@ class PhaseOrderEditor(QFrame):
     def refresh_theme(self) -> None:
         pal = get_palette()
         blue = pal.tones['blue']
+        enabled = self.isEnabled()
+        chip_cursor = Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
+        chip_bg = pal.kpi_bg if enabled else pal.subtle_bg
+        chip_border = pal.card_border if enabled else pal.subtle_border
+        order_color = blue.text if enabled else pal.text_disabled
+        name_color = pal.text_primary if enabled else pal.text_disabled
+        hint_color = pal.text_muted if enabled else pal.text_disabled
         for key in self._keys:
             chip = self._chips[key]
+            chip.setCursor(chip_cursor)
             chip.setStyleSheet(
-                f'QFrame#phaseOrderChip {{ background-color: {pal.kpi_bg};'
-                f' border: 1px solid {pal.card_border}; border-radius: 10px; }}'
+                f'QFrame#phaseOrderChip {{ background-color: {chip_bg};'
+                f' border: 1px solid {chip_border}; border-radius: 10px; }}'
                 f'QFrame#phaseOrderChip[selected="true"] {{ background-color: {blue.bg};'
                 f' border: 1px solid {blue.accent}; }}'
             )
             chip.order_label.setStyleSheet(
-                f'color: {blue.text}; font-size: 12px; font-weight: 700; background: transparent; border: none;'
+                f'color: {order_color}; font-size: 12px; font-weight: 700; background: transparent; border: none;'
             )
             chip.name_label.setStyleSheet(
-                f'color: {pal.text_primary}; font-size: 12.5px; font-weight: 600;'
+                f'color: {name_color}; font-size: 12.5px; font-weight: 600;'
                 ' background: transparent; border: none;'
             )
         self.hint_label.setStyleSheet(
-            f'color: {pal.text_muted}; font-size: 11.5px; background: transparent; border: none;'
+            f'color: {hint_color}; font-size: 11.5px; background: transparent; border: none;'
         )

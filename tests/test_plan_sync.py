@@ -564,7 +564,10 @@ def test_phase_same_signature_denny_write_mapping_reload_and_manual_isolation(
 
 def test_phase_order_change_invalidates_old_progress_until_resync(tmp_path: Path, monkeypatch) -> None:
     """A11：阶段换序后条目顺序对调且指纹变化；旧进度不得冒充新计划，重新同步后按新顺序匹配。"""
-    from cultivate_planner.bridge.plan_progress import build_plan_progress, compute_plan_fingerprint
+    from cultivate_planner.bridge.plan_progress import (
+        build_plan_progress,
+        compute_plan_fingerprint,
+    )
 
     ctx = _make_fake_ctx()
     monkeypatch.setattr(os_utils, 'get_path_under_work_dir', lambda *parts: str(tmp_path.joinpath(*parts)))

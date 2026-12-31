@@ -721,7 +721,9 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         pql.addWidget(CaptionLabel('阶段顺序：', self.phase_quick_row))
         self.phase_order_quick_editor = PhaseOrderEditor(PHASE_ORDER_ITEMS, self.phase_quick_row)
         pql.addWidget(self.phase_order_quick_editor)
-        pql.addWidget(make_vdivider(self.phase_quick_row, height=18))
+        div_phase_quick = make_vdivider(self.phase_quick_row, height=18)
+        self._dividers.append(div_phase_quick)
+        pql.addWidget(div_phase_quick)
         pql.addWidget(CaptionLabel('丁尼：', self.phase_quick_row))
         self.phase_denny_quick_combo = ComboBox(self.phase_quick_row)
         for lbl, val in PHASE_DENNY_OPTIONS:
@@ -1549,6 +1551,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self.phase_order_editor,
             self.phase_order_quick_editor,
             self.phase_denny_combo,
+            self.phase_denny_quick_combo,
         ):
             widget.setEnabled(is_phase)
 
@@ -3510,9 +3513,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             accent_tone = 'amber'
         else:
             metrics_text = f'本段 0 电量 · 累计第 {stage.cumulative_days} 天'
-            accent_tone = 'green' if stage.hard_material_fulfilled else 'muted'
+            accent_tone = 'green' if (stage.hard_material_fulfilled and not stage.missing_agents and not stage.unplanned_note) else 'muted'
+        if status_text in ('丁尼已排至末尾', '部分资源未纳入', '数据不完整') and not has_entries:
+            accent_tone = 'amber'
 
-        return PlanStageHeaderWidget(
+        widget = PlanStageHeaderWidget(
             lead_badge=f'#{priority_order}',
             lead_tone='blue' if priority_order == 1 else 'cyan',
             title=stage.avatar_name or stage.stage_label or f'代理人#{stage.avatar_id}',
@@ -3523,7 +3528,19 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             accent_tone=accent_tone,
             progress_text=progress_text,
             progress_tone=progress_tone,
+            sub_level=True,
         )
+        tip_parts: list[str] = []
+        if stage.missing_agents:
+            tip_parts.append(f'缺少核心材料映射：{"、".join(stage.missing_agents)}')
+        if stage.unplanned_note:
+            tip_parts.append(stage.unplanned_note)
+        if tip_parts:
+            tooltip = '；'.join(tip_parts)
+            if widget.status_badge is not None:
+                widget.status_badge.setToolTip(tooltip)
+            widget.setToolTip(tooltip)
+        return widget
 
     def _build_stage_header_widget(
         self,

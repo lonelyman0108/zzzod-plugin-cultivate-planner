@@ -1252,7 +1252,7 @@ def test_phase_order_and_weapon_boundaries() -> None:
             MaterialItem(item_id=10, name='丁尼', count=25_000),
         ],
     )
-    base_opts = dict(schedule_mode=PlanScheduleMode.PHASE)
+    base_opts = {'schedule_mode': PlanScheduleMode.PHASE}
 
     default = calc.aggregate_and_plan([resp], PlannerOptions(**base_opts))
     assert [s.stage_key for s in default.agent_stages] == ['phase:avatar', 'phase:skill', 'phase:weapon']
@@ -1349,11 +1349,11 @@ def test_phase_denny_global_last_matches_aggregate_across_all_strategies() -> No
     for synthesis in SynthesisMode:
         for drop_rate in DropRateMode:
             for split in CardSplitStrategy:
-                common = dict(
-                    synthesis_mode=synthesis,
-                    drop_rate_mode=drop_rate,
-                    card_split_strategy=split,
-                )
+                common = {
+                    'synthesis_mode': synthesis,
+                    'drop_rate_mode': drop_rate,
+                    'card_split_strategy': split,
+                }
                 aggregate = plan_from_snapshot(
                     snap,
                     targets,
@@ -1537,3 +1537,73 @@ def test_phase_role_priority_controls_shared_inventory_allocation() -> None:
     ]
     assert [s.agent_count for s in first.agent_stages] == [0, 2, 0]
     assert [s.agent_count for s in swapped.agent_stages] == [0, 2, 0]
+
+
+def test_phase_disabled_basic_switches_do_not_warn_and_missing_core_keeps_agent_count() -> None:
+    """回归：关闭丁尼/经验开关不误报告警或部分未纳入；仅缺核心映射且关闭丁尼时阶段人数不为 0。"""
+    from cultivate_planner.core.models import CostIssue
+
+    calc = CultivateCalculator()
+    # 1) 正常缺口 + 主动关闭丁尼/经验：不得向 summary.warnings 或 unplanned_note 注入告警
+    resp_normal = AvatarCalcResponse(
+        avatar_id=1001,
+        avatar_name='甲',
+        avatar_consume=[
+            MaterialItem(item_id=300003, name='资深调查员记录', count=10),
+            MaterialItem(item_id=10, name='丁尼', count=50_000),
+        ],
+        skill_consume=[
+            MaterialItem(item_id=100133, name='特化冰结芯片', count=2),
+            MaterialItem(item_id=10, name='丁尼', count=50_000),
+        ],
+        weapon_consume=[
+            MaterialItem(item_id=301003, name='音擎能源模块', count=10),
+            MaterialItem(item_id=10, name='丁尼', count=50_000),
+        ],
+    )
+    summary = calc.aggregate_and_plan(
+        [resp_normal],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.PHASE,
+            include_denny=False,
+            include_agent_exp=False,
+            include_weapon_exp=False,
+        ),
+    )
+    assert summary.warnings == []
+    assert all(stage.unplanned_note == '' for stage in summary.agent_stages)
+    assert all(seg.unplanned_note == '' for seg in summary.phase_avatar_stages)
+    # 等级与音擎阶段在关闭经验与丁尼后无刷本需求，应归为 0 位无需培养
+    assert [s.agent_count for s in summary.agent_stages] == [0, 1, 0]
+    assert summary.agent_stages[0].already_fulfilled is True
+    assert summary.agent_stages[2].already_fulfilled is True
+
+    # 2) 仅缺核心技映射且关闭丁尼（技能消耗仅余丁尼）：必须仍计入阶段人数并保留角色段，避免 0 位代理人 + 缺失数据矛盾
+    resp_missing = AvatarCalcResponse(
+        avatar_id=1091,
+        avatar_name='星见雅',
+        skill_consume=[MaterialItem(item_id=10, name='丁尼', count=200_000)],
+        cost_issues=[
+            CostIssue(
+                avatar_id=1091,
+                avatar_name='星见雅',
+                phase_key='phase:skill',
+                message='星见雅：快照未包含核心技高维数据材料映射',
+            )
+        ],
+    )
+    missing_summary = calc.aggregate_and_plan(
+        [resp_missing],
+        PlannerOptions(
+            schedule_mode=PlanScheduleMode.PHASE,
+            include_denny=False,
+        ),
+    )
+    skill_stage = missing_summary.agent_stages[1]
+    assert skill_stage.stage_key == 'phase:skill'
+    assert skill_stage.agent_count == 1
+    assert skill_stage.missing_agents == ['星见雅']
+    assert skill_stage.already_fulfilled is False
+    assert [seg.stage_key for seg in missing_summary.phase_avatar_stages] == ['phase:skill:agent:1091']
+    assert missing_summary.phase_avatar_stages[0].missing_agents == ['星见雅']
+    assert missing_summary.phase_avatar_stages[0].already_fulfilled is False
