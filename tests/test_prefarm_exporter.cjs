@@ -595,3 +595,259 @@ test('同批未拥有详情仅返回部分角色时，只缓存已返回角色�
   assert.deepEqual(ui.detailCalls, [[101], [102, 103], [103]]);
   assert.deepEqual(second.snapshot.avatars.find(a => a.avatar_id === 103).recommended_skills, { 3: 11, 5: 7 });
 });
+
+const CATALOG_PROBES = JSON.parse(
+  script.match(/const CATALOG_PROBE_IDS = (\[[^\]]+\]);/)[1]
+);
+
+function runCatalogScenario({ list, weapons, onFetch = null }) {
+  const elements = new Map();
+  function element() {
+    return {
+      value: '', dataset: {}, style: {},
+      classList: { add() {}, remove() {}, toggle() {} },
+      addEventListener(event, callback) { this[event] = callback; },
+      children: [],
+      appendChild(child) { this.children.push(child); },
+      setAttribute() {}, querySelectorAll() { return []; },
+      querySelector(selector) {
+        if (!elements.has(selector)) elements.set(selector, element());
+        return elements.get(selector);
+      },
+    };
+  }
+  const role = { game_uid: '12345678', region: 'prod_gf_cn' };
+  const storage = new Map();
+  const detailCalls = [];
+  const calcCalls = [];
+  const window = {
+    XMLHttpRequest: class {},
+    async fetch(url, init) {
+      if (typeof onFetch === 'function') {
+        const override = onFetch(url, init, role);
+        if (override) return override;
+      }
+      let data;
+      if (url.includes('avatar_basic_list')) data = { list };
+      else if (url.includes('batch_avatar_detail_v2')) {
+        const reqIds = JSON.parse(init.body).avatar_list.map(item => item.avatar_id);
+        detailCalls.push(reqIds);
+        data = {
+          list: reqIds.map(id => {
+            const base = list.find(e => e.avatar.id === id);
+            return {
+              ...base,
+              plan: { name: '新方案', item: { skill: [{ skill_type: 1, level: 12 }] } },
+            };
+          }),
+        };
+      } else if (url.includes('item_list')) {
+        data = { weapon: weapons };
+      } else {
+        const payload = JSON.parse(init.body);
+        calcCalls.push(payload);
+        data = {
+          user_owns_materials: { 10: 500 },
+          skill_consume: [
+            { id: 20, name: '高维数据：测试', cnt: 60 },
+            { id: 30, name: '测试周本', cnt: 9 },
+          ],
+        };
+      }
+      return { ok: true, json: async () => ({ retcode: 0, data }) };
+    },
+  };
+  runInNewContext(script, {
+    window, location: { hostname: 'act.mihoyo.com' }, AbortController,
+    document: {
+      cookie: '', head: element(), body: element(), getElementById() { return null; },
+      createElement: element, createDocumentFragment: element,
+    },
+    localStorage: {
+      getItem: key => key.startsWith('@me/') ? JSON.stringify(role) : storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+    setTimeout(callback, delay) { if (delay < 15000) callback(); }, clearTimeout() {},
+  });
+  return { elements, window, detailCalls, calcCalls, role };
+}
+
+test('内置静态库紧凑覆盖探针模式：跳过冗余已知角色、自动补采未收录新角色、预告带专武也不发 weapon_info', async () => {
+  // 完整 18 个探针（前 2 个已拥有、后 16 个未拥有）+ 已知非探针已拥有 1141 + 已知非探针未拥有 1091 + 带专武 ID 的未知预告 1999
+  const probeEntries = CATALOG_PROBES.map((id, idx) => ({
+    avatar: {
+      id,
+      name_mi18n: `探针${id}`,
+      rarity: 'S',
+      element_type: 200 + (idx % 6),
+      avatar_profession: (idx % 7) + 1,
+    },
+    unlocked: idx < 2,
+  }));
+  const list = [
+    ...probeEntries,
+    { avatar: { id: 1141, name_mi18n: '莱卡恩', rarity: 'S', element_type: 202, avatar_profession: 2 }, unlocked: true },
+    { avatar: { id: 1091, name_mi18n: '雅', rarity: 'S', element_type: 202, avatar_profession: 3 }, unlocked: false },
+    {
+      avatar: {
+        id: 1999,
+        name_mi18n: '未来预告带专武',
+        rarity: 'S',
+        element_type: 205,
+        avatar_profession: 6,
+        signature_weapon_id: 14199,
+      },
+      unlocked: false,
+      is_teaser: true,
+    },
+  ];
+  const weapons = [1, 2, 3, 4, 5, 6, 7].map(p => ({
+    id: 14000 + p, name: `特性${p}音擎`, rarity: 'S', profession: p, user_weapon_info: [],
+  }));
+  const env = runCatalogScenario({ list, weapons });
+
+  await env.elements.get('#od-collect-btn').click();
+  const snap = JSON.parse(env.window.__odLastSnapshotJson);
+  const status = env.elements.get('#od-status-text').textContent;
+  // 1) 仅 18 个探针 + 未知新角色 1999；跳过已知非探针 1141 与 1091
+  assert.deepEqual(env.calcCalls.map(p => p.avatar_id), [...CATALOG_PROBES, 1999]);
+  // 2) 未拥有非预告探针自动带 weapon_info；预告 1999 即使带 signature_weapon_id 也绝不带 weapon_info
+  const unownedProbeCall = env.calcCalls.find(p => p.avatar_id === CATALOG_PROBES[2]);
+  assert.ok(unownedProbeCall.weapon_info && unownedProbeCall.weapon_info.weapon_id > 0);
+  const teaserCall = env.calcCalls.find(p => p.avatar_id === 1999);
+  assert.equal(teaserCall.is_teaser, true);
+  assert.equal(teaserCall.weapon_info, undefined);
+  // 3) 阶段 2 仅补读未知新角色 1999 的详情，不对已知探针重复发 batch_avatar_detail_v2
+  assert.deepEqual(env.detailCalls, [[CATALOG_PROBES[0], CATALOG_PROBES[1], 1141], [1999]]);
+  // 4) selected_avatar_ids 仍完整包含全部已拥有角色（含未探针的 1141）
+  assert.deepEqual(snap.selected_avatar_ids, [CATALOG_PROBES[0], CATALOG_PROBES[1], 1141]);
+  assert.deepEqual(snap.avatars.find(a => a.avatar_id === 1999).recommended_skills, { 1: 12, 5: 7 });
+  assert.match(status, /全游库存/);
+});
+
+test('部分探针名单与缺少特性音擎时不得宣称全游库存：缺失探针自动退回普通模式，缺音擎标为部分完成', async () => {
+  // 场景 A：名单缺失大部分探针 -> 退回普通模式，照常采集全部已拥有角色（不跳过 1141）
+  const partialList = [
+    { avatar: { id: CATALOG_PROBES[0], name_mi18n: '安比', rarity: 'A', element_type: 203, avatar_profession: 2 }, unlocked: true },
+    { avatar: { id: 1141, name_mi18n: '莱卡恩', rarity: 'S', element_type: 202, avatar_profession: 2 }, unlocked: true },
+  ];
+  const envPartial = runCatalogScenario({ list: partialList, weapons: [] });
+  await envPartial.elements.get('#od-collect-btn').click();
+  assert.deepEqual(envPartial.calcCalls.map(p => p.avatar_id), [CATALOG_PROBES[0], 1141]);
+  assert.doesNotMatch(envPartial.elements.get('#od-status-text').textContent, /全游库存/);
+
+  // 场景 B：18 探针齐全，但 item_list 缺失特性 7（锋御）音擎 -> 标记部分完成并提示缺失特性，不宣称全游库存
+  const fullProbeList = CATALOG_PROBES.map((id, idx) => ({
+    avatar: {
+      id,
+      name_mi18n: `探针${id}`,
+      rarity: 'S',
+      element_type: 200 + (idx % 6),
+      avatar_profession: (idx % 7) + 1,
+    },
+    unlocked: idx === 0,
+  }));
+  const weaponsMissingProf7 = [1, 2, 3, 4, 5, 6].map(p => ({
+    id: 14000 + p, name: `特性${p}音擎`, rarity: 'S', profession: p, user_weapon_info: [],
+  }));
+  const envMissingWp = runCatalogScenario({ list: fullProbeList, weapons: weaponsMissingProf7 });
+  await envMissingWp.elements.get('#od-collect-btn').click();
+  const statusMissingWp = envMissingWp.elements.get('#od-status-text').textContent;
+  assert.match(statusMissingWp, /缺少「锋御」音擎探针/);
+  assert.doesNotMatch(statusMissingWp, /全游库存/);
+  assert.match(envMissingWp.elements.get('#od-pipeline-pct').textContent, /部分完成/);
+
+  // 场景 C：即便某个探针角色被标为 is_teaser: true 且 unlocked: true，也必须退出探针模式且绝不附带 weapon_info 或宣称全游库存
+  const ownedTeaserProbeList = CATALOG_PROBES.map((id, idx) => ({
+    avatar: {
+      id,
+      name_mi18n: `探针${id}`,
+      rarity: 'S',
+      element_type: 200 + (idx % 6),
+      avatar_profession: (idx % 7) + 1,
+      signature_weapon_id: 14000 + ((idx % 7) + 1),
+    },
+    unlocked: idx === 0,
+    is_teaser: idx === 0,
+  }));
+  const allWeapons = [1, 2, 3, 4, 5, 6, 7].map(p => ({
+    id: 14000 + p, name: `特性${p}音擎`, rarity: 'S', profession: p, user_weapon_info: [],
+  }));
+  const envOwnedTeaser = runCatalogScenario({ list: ownedTeaserProbeList, weapons: allWeapons });
+  await envOwnedTeaser.elements.get('#od-collect-btn').click();
+  // 退出探针模式后仅采集已拥有的第 1 位，且因 is_teaser=true 绝不带 weapon_info、不宣称全游库存
+  assert.deepEqual(envOwnedTeaser.calcCalls.map(p => p.avatar_id), [CATALOG_PROBES[0]]);
+  assert.equal(envOwnedTeaser.calcCalls[0].is_teaser, true);
+  assert.equal(envOwnedTeaser.calcCalls[0].weapon_info, undefined);
+  assert.doesNotMatch(envOwnedTeaser.elements.get('#od-status-text').textContent, /全游库存/);
+});
+
+test('阶段 2 补读推荐详情遇到 HTTP 429 或风控时立即中止阶段 2，不再发送 avatar_calc', async () => {
+  const list = [
+    { avatar: { id: 101, name_mi18n: '已有' }, unlocked: true },
+    { avatar: { id: 103, name_mi18n: '未拥有', rarity: 'S' }, unlocked: false },
+  ];
+  const env = runCatalogScenario({
+    list,
+    weapons: [],
+    onFetch(url, init) {
+      if (url.includes('batch_avatar_detail_v2')) {
+        const reqIds = JSON.parse(init.body).avatar_list.map(x => x.avatar_id);
+        if (reqIds.includes(103)) {
+          return { ok: false, status: 429, json: async () => ({}) };
+        }
+      }
+      return null;
+    },
+  });
+  await env.elements.get('#od-roster-btn').click();
+  env.elements.get('#od-zzz-list').change({ target: { dataset: { extraId: '103' }, checked: true } });
+  await env.elements.get('#od-collect-btn').click();
+  assert.equal(env.calcCalls.length, 0);
+  assert.equal(env.window.__odLastSnapshotJson, '');
+  assert.match(env.elements.get('#od-status-text').textContent, /HTTP 429/);
+});
+
+test('阶段 1 读练度与阶段 2 avatar_calc 期间切换账号均立即中止并刷新新账号名单，不混入跨号快照', async () => {
+  // 场景 A：阶段 1 批量详情期间切号 -> 停止串联，不进入阶段 2，并刷新为新账号名单
+  let switchedInStage1 = false;
+  const listStage1 = [
+    { avatar: { id: 101, name_mi18n: '旧号角色' }, unlocked: true },
+    { avatar: { id: 103, name_mi18n: '未拥有' }, unlocked: false },
+  ];
+  const env1 = runCatalogScenario({
+    list: listStage1,
+    weapons: [],
+    onFetch(url, _init, role) {
+      if (url.includes('batch_avatar_detail_v2') && !switchedInStage1) {
+        switchedInStage1 = true;
+        role.game_uid = '99999999';
+      }
+      return null;
+    },
+  });
+  await env1.elements.get('#od-collect-btn').click();
+  assert.equal(env1.calcCalls.length, 0);
+  assert.equal(env1.window.__odLastSnapshotJson, '');
+  assert.match(env1.elements.get('#od-status-text').textContent, /账号或区服已变更/);
+  assert.match(env1.elements.get('#od-role-pill').textContent, /9999/);
+
+  // 场景 B：阶段 2 avatar_calc 期间切号 -> 丢弃本次返回不生成混合快照，并刷新为新账号名单
+  let switchedInCalc = false;
+  const env2 = runCatalogScenario({
+    list: listStage1,
+    weapons: [],
+    onFetch(url, _init, role) {
+      if (url.includes('avatar_calc') && !switchedInCalc) {
+        switchedInCalc = true;
+        role.game_uid = '88888888';
+      }
+      return null;
+    },
+  });
+  await env2.elements.get('#od-collect-btn').click();
+  assert.equal(env2.window.__odLastSnapshotJson, '');
+  assert.match(env2.elements.get('#od-status-text').textContent, /账号或区服已变更/);
+  assert.match(env2.elements.get('#od-role-pill').textContent, /8888/);
+});

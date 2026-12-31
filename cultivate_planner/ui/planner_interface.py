@@ -73,6 +73,7 @@ from ..bridge.plan_progress import (
 from ..bridge.plan_sync import PlanSyncOptions, apply_plan_summary
 from ..bridge.state_store import InstancePlannerState, PlannerStateStore
 from ..config import CultivatePlannerConfig
+from ..core.game_catalog import GameCatalog
 from ..core.material_map import MaterialDungeonRegistry
 from ..core.models import (
     COMBAT_SIM_STAMINA_PER_CARD,
@@ -490,6 +491,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.ctx = ctx
         self._config: CultivatePlannerConfig | None = None
         self._store: PlannerStateStore | None = None
+        self._catalog: GameCatalog = GameCatalog.load_builtin()
         self._state: InstancePlannerState = InstancePlannerState()
         self._snapshot: CultivateSnapshot | None = None
         self._last_summary: PlanCalculationSummary | None = None
@@ -1651,7 +1653,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             )
             store = self._get_store()
             self._state = store.load(idx)
-            self._snapshot = store.load_snapshot(idx)
+            raw_snap = store.load_snapshot(idx)
+            self._snapshot = self._catalog.enrich_snapshot(raw_snap) if raw_snap is not None else None
             self._snapshot_load_error = store.last_snapshot_error
             self._loaded_instance_idx = idx
             self._loaded_snapshot_stamp = store.snapshot_stamp(idx)
@@ -2295,10 +2298,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._state.ensure_priority_order([t.avatar_id for t in synced])
 
     def import_snapshot(self, snapshot: CultivateSnapshot) -> None:
-        """保存并激活导入的快照；自动同步全部代理人至培养目标清单并立即离线核算。"""
+        """保存并激活导入的快照；运行时叠加内置静态游戏库（实采 > 内置），同步全部代理人并立即离线核算。"""
         idx = self.ctx.current_instance_idx
         store = self._get_store()
-        self._snapshot = snapshot
+        enriched = self._catalog.enrich_snapshot(snapshot)
+        self._snapshot = enriched
         self._snapshot_load_error = ''
         save_error = ''
         try:
@@ -2306,20 +2310,20 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         except OSError as exc:
             save_error = f'快照文件写入失败（重启后可能无法自动恢复）：{exc}'
 
-        if snapshot.role is not None:
-            self._state.set_game_role(snapshot.role)
-        self._state.last_sync_at = snapshot.exported_at
+        if enriched.role is not None:
+            self._state.set_game_role(enriched.role)
+        self._state.last_sync_at = enriched.exported_at
 
-        if snapshot.weapon_policy in (m.value for m in WeaponPlanPolicy):
+        if enriched.weapon_policy in (m.value for m in WeaponPlanPolicy):
             self._loading_ui = True
-            self._set_combo_by_data(self.weapon_policy_combo, snapshot.weapon_policy)
-            self._set_combo_by_data(self.weapon_policy_quick_combo, snapshot.weapon_policy)
+            self._set_combo_by_data(self.weapon_policy_combo, enriched.weapon_policy)
+            self._set_combo_by_data(self.weapon_policy_quick_combo, enriched.weapon_policy)
             self._loading_ui = False
             if self._config is not None:
-                self._config.weapon_policy = snapshot.weapon_policy
+                self._config.weapon_policy = enriched.weapon_policy
 
         self._sync_external_written_metadata(idx)
-        self._sync_targets_from_snapshot(snapshot)
+        self._sync_targets_from_snapshot(enriched)
         try:
             store.save(idx, self._state)
         except OSError as exc:

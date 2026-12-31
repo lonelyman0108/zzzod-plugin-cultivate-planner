@@ -15,6 +15,7 @@ from .bridge.plan_progress import compute_plan_fingerprint
 from .bridge.plan_sync import PlanSyncOptions, apply_plan_summary
 from .bridge.state_store import PlannerStateStore
 from .config import CultivatePlannerConfig
+from .core.game_catalog import GameCatalog
 from .core.material_map import MaterialDungeonRegistry
 from .core.models import PlanWriteMode
 from .core.snapshot import plan_from_snapshot
@@ -50,6 +51,7 @@ class CultivatePlannerApp(ZApplication):
         snapshot = store.load_snapshot(self._instance_idx)
         if snapshot is None:
             return self.round_fail('尚未导入养成快照 JSON，请先在插件设置页粘贴或导入快照')
+        snapshot = GameCatalog.load_builtin().enrich_snapshot(snapshot)
 
         state = store.load(self._instance_idx)
         enabled_targets = state.ordered_enabled_targets()

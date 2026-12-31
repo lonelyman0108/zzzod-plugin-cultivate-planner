@@ -1,0 +1,1348 @@
+{
+  "schema": "game_catalog_v1",
+  "updated_at": "2026-12-31T07:41:13Z",
+  "avatar_count": 66,
+  "probe_avatar_ids": [
+    1011,
+    1041,
+    1051,
+    1071,
+    1331,
+    1491,
+    1561,
+    1601,
+    1101,
+    1371,
+    1511,
+    1611,
+    1021,
+    1081,
+    1261,
+    1361,
+    1401,
+    1581
+  ],
+  "avatars": {
+    "1011": {
+      "name": "安比",
+      "rarity": "A",
+      "element_type": 203,
+      "profession": 2,
+      "signature_weapon_id": 13101,
+      "expert_name": "高维数据：凶刑讣告",
+      "expert_id": 110501,
+      "weekly_name": "腥风之握",
+      "weekly_id": 110001,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 12,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【0+0】【通用】击破流"
+    },
+    "1021": {
+      "name": "猫又",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 1,
+      "signature_weapon_id": 14102,
+      "expert_name": "高维数据：殷红震慑",
+      "expert_id": 110502,
+      "weekly_name": "腥风之握",
+      "weekly_id": 110001,
+      "recommended_skills": {
+        "0": 12,
+        "1": 10,
+        "2": 8,
+        "3": 10,
+        "5": 7,
+        "6": 8
+      },
+      "recommended_plan_name": "【0～6+1】猫又养成方案"
+    },
+    "1031": {
+      "name": "妮可",
+      "rarity": "A",
+      "element_type": 205,
+      "profession": 4,
+      "signature_weapon_id": 13103,
+      "expert_name": "高维数据：凶刑讣告",
+      "expert_id": 110501,
+      "weekly_name": "腥风之握",
+      "weekly_id": 110001,
+      "recommended_skills": {
+        "0": 5,
+        "1": 12,
+        "2": 5,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【0-+0】通用】妮可通辅流"
+    },
+    "1041": {
+      "name": "「11号」",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 1,
+      "signature_weapon_id": 14104,
+      "expert_name": "高维数据：毁荡突进",
+      "expert_id": 110505,
+      "weekly_name": "终幕舞鞋",
+      "weekly_id": 110003,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 8,
+        "3": 12,
+        "5": 7,
+        "6": 8
+      },
+      "recommended_plan_name": "【0+1】【通用】11号直伤双暴流"
+    },
+    "1051": {
+      "name": "伊德海莉",
+      "rarity": "S",
+      "element_type": 202,
+      "profession": 6,
+      "signature_weapon_id": 14105,
+      "expert_name": "高维数据：蚀梦残铁",
+      "expert_id": 110512,
+      "weekly_name": "秽红晶刺",
+      "weekly_id": 110007,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 10,
+        "3": 11,
+        "5": 7,
+        "6": 10
+      },
+      "recommended_plan_name": "【0~6+1】伊德海莉标准养成方案"
+    },
+    "1061": {
+      "name": "可琳",
+      "rarity": "A",
+      "element_type": 200,
+      "profession": 1,
+      "signature_weapon_id": 13106,
+      "expert_name": "高维数据：殷红震慑",
+      "expert_id": 110502,
+      "weekly_name": "终幕舞鞋",
+      "weekly_id": 110003,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 10,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【0~6】【通用】可琳主C养成方案"
+    },
+    "1071": {
+      "name": "凯撒",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 5,
+      "signature_weapon_id": 14107,
+      "expert_name": "高维数据：潜袭魅影",
+      "expert_id": 110507,
+      "weekly_name": "猩红引擎",
+      "weekly_id": 110004,
+      "recommended_skills": {
+        "0": 6,
+        "1": 11,
+        "2": 6,
+        "3": 9,
+        "5": 7,
+        "6": 10
+      },
+      "recommended_plan_name": "【0+0】凯撒无专武平民方案"
+    },
+    "1081": {
+      "name": "比利",
+      "rarity": "A",
+      "element_type": 200,
+      "profession": 1,
+      "signature_weapon_id": 13108,
+      "expert_name": "高维数据：追袭骸影",
+      "expert_id": 110503,
+      "weekly_name": "腥风之握",
+      "weekly_id": 110001,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 12,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【6+5】【泛用】【速切】【站场】【单通】高上限物理直伤流（星徽，在此闪耀！）"
+    },
+    "1091": {
+      "name": "雅",
+      "rarity": "S",
+      "element_type": 202,
+      "profession": 3,
+      "signature_weapon_id": 14109,
+      "expert_name": "高维数据：游鳞雷动",
+      "expert_id": 110508,
+      "weekly_name": "狂信之塑",
+      "weekly_id": 110005,
+      "recommended_skills": {
+        "0": 12,
+        "1": 10,
+        "2": 8,
+        "3": 10,
+        "5": 7,
+        "6": 6
+      },
+      "recommended_plan_name": "【0+1】专武星见雅养成方案"
+    },
+    "1101": {
+      "name": "珂蕾妲",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 2,
+      "signature_weapon_id": 14110,
+      "expert_name": "高维数据：钢铁恶意",
+      "expert_id": 110504,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 10,
+        "1": 11,
+        "2": 8,
+        "3": 8,
+        "5": 7,
+        "6": 8
+      },
+      "recommended_plan_name": "【0~6+1】柯蕾妲特殊技失衡流养成方案"
+    },
+    "1111": {
+      "name": "安东",
+      "rarity": "A",
+      "element_type": 203,
+      "profession": 1,
+      "signature_weapon_id": 13111,
+      "expert_name": "高维数据：毁荡突进",
+      "expert_id": 110505,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 11,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【通用】平民直伤电C"
+    },
+    "1121": {
+      "name": "本",
+      "rarity": "A",
+      "element_type": 201,
+      "profession": 5,
+      "signature_weapon_id": 13112,
+      "expert_name": "高维数据：钢铁恶意",
+      "expert_id": 110504,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 11,
+        "1": 12,
+        "2": 5,
+        "3": 11,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【入门】速切护盾流"
+    },
+    "1131": {
+      "name": "苍角",
+      "rarity": "A",
+      "element_type": 202,
+      "profession": 4,
+      "signature_weapon_id": 13113,
+      "expert_name": "高维数据：凶刑讣告",
+      "expert_id": 110501,
+      "weekly_name": "终幕舞鞋",
+      "weekly_id": 110003,
+      "recommended_skills": {
+        "0": 11,
+        "1": 12,
+        "2": 11,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0+1】入门辅助流"
+    },
+    "1141": {
+      "name": "莱卡恩",
+      "rarity": "S",
+      "element_type": 202,
+      "profession": 2,
+      "signature_weapon_id": 14114,
+      "expert_name": "高维数据：追袭骸影",
+      "expert_id": 110503,
+      "weekly_name": "终幕舞鞋",
+      "weekly_id": 110003,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 7,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0~5+1】冰系击破辅助"
+    },
+    "1151": {
+      "name": "露西",
+      "rarity": "A",
+      "element_type": 201,
+      "profession": 4,
+      "signature_weapon_id": 13115,
+      "expert_name": "高维数据：钢铁恶意",
+      "expert_id": 110504,
+      "weekly_name": "腥风之握",
+      "weekly_id": 110001,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 5,
+        "3": 10,
+        "5": 7,
+        "6": 10
+      },
+      "recommended_plan_name": "【通用】【露西】通用增攻兼输出流"
+    },
+    "1161": {
+      "name": "莱特",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 2,
+      "signature_weapon_id": 14116,
+      "expert_name": "高维数据：殷红震慑",
+      "expert_id": 110502,
+      "weekly_name": "猩红引擎",
+      "weekly_id": 110004,
+      "recommended_skills": {
+        "0": 12,
+        "1": 11,
+        "2": 6,
+        "3": 6,
+        "5": 7,
+        "6": 8
+      },
+      "recommended_plan_name": "【0+0】无专武莱特养成方案"
+    },
+    "1171": {
+      "name": "柏妮思",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 3,
+      "signature_weapon_id": 14117,
+      "expert_name": "高维数据：潜袭魅影",
+      "expert_id": 110507,
+      "weekly_name": "猩红引擎",
+      "weekly_id": 110004,
+      "recommended_skills": {
+        "0": 1,
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "5": 1,
+        "6": 1
+      },
+      "recommended_plan_name": "【通用】柏妮思养成方案"
+    },
+    "1181": {
+      "name": "格莉丝",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 3,
+      "signature_weapon_id": 14118,
+      "expert_name": "高维数据：毁荡突进",
+      "expert_id": 110505,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 10,
+        "1": 12,
+        "2": 8,
+        "3": 10,
+        "5": 6,
+        "6": 10
+      },
+      "recommended_plan_name": "【0+0】【格莉丝】通用养成方案"
+    },
+    "1191": {
+      "name": "艾莲",
+      "rarity": "S",
+      "element_type": 202,
+      "profession": 1,
+      "signature_weapon_id": 14119,
+      "expert_name": "高维数据：凶刑讣告",
+      "expert_id": 110501,
+      "weekly_name": "腥风之握",
+      "weekly_id": 110001,
+      "recommended_skills": {
+        "0": 12,
+        "1": 10,
+        "2": 8,
+        "3": 10,
+        "5": 7,
+        "6": 8
+      },
+      "recommended_plan_name": "【0+1】【艾莲】直伤双爆流"
+    },
+    "1201": {
+      "name": "悠真",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 1,
+      "signature_weapon_id": 14120,
+      "expert_name": "高维数据：游鳞雷动",
+      "expert_id": 110508,
+      "weekly_name": "狂信之塑",
+      "weekly_id": 110005,
+      "recommended_skills": {
+        "0": 10,
+        "1": 10,
+        "2": 12,
+        "3": 10,
+        "5": 7,
+        "6": 7
+      },
+      "recommended_plan_name": "【0～6+1】悠真标准养成方案"
+    },
+    "1211": {
+      "name": "丽娜",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 4,
+      "signature_weapon_id": 14121,
+      "expert_name": "高维数据：毁荡突进",
+      "expert_id": 110505,
+      "weekly_name": "终幕舞鞋",
+      "weekly_id": 110003,
+      "recommended_skills": {
+        "0": 7,
+        "1": 11,
+        "2": 7,
+        "3": 9,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "【0+0】【通用】穿透辅助流"
+    },
+    "1221": {
+      "name": "柳",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 3,
+      "signature_weapon_id": 14122,
+      "expert_name": "高维数据：毁荡突进",
+      "expert_id": 110505,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 10,
+        "1": 11,
+        "2": 9,
+        "3": 10,
+        "5": 7,
+        "6": 6
+      },
+      "recommended_plan_name": "【0+0】无专武月城柳养成方案"
+    },
+    "1241": {
+      "name": "朱鸢",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 1,
+      "signature_weapon_id": 14124,
+      "expert_name": "高维数据：追袭骸影",
+      "expert_id": 110503,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 11,
+        "1": 10,
+        "2": 10,
+        "3": 10,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "【0~6+1】【朱鸢】常规直伤流"
+    },
+    "1251": {
+      "name": "青衣",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 2,
+      "signature_weapon_id": 14125,
+      "expert_name": "高维数据：追袭骸影",
+      "expert_id": 110503,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 11,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0+0】青衣通用失衡位方案"
+    },
+    "1261": {
+      "name": "简",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 3,
+      "signature_weapon_id": 14126,
+      "expert_name": "高维数据：拳坠如陨",
+      "expert_id": 110506,
+      "weekly_name": "腥风之握",
+      "weekly_id": 110001,
+      "recommended_skills": {
+        "0": 11,
+        "1": 8,
+        "2": 10,
+        "3": 10,
+        "5": 7,
+        "6": 6
+      },
+      "recommended_plan_name": "【0+0】【平民】简无专武方案"
+    },
+    "1271": {
+      "name": "赛斯",
+      "rarity": "A",
+      "element_type": 203,
+      "profession": 5,
+      "signature_weapon_id": 13127,
+      "expert_name": "高维数据：拳坠如陨",
+      "expert_id": 110506,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 5,
+        "3": 10,
+        "5": 7,
+        "6": 10
+      },
+      "recommended_plan_name": "【通用】加盾加精通"
+    },
+    "1281": {
+      "name": "派派",
+      "rarity": "A",
+      "element_type": 200,
+      "profession": 3,
+      "signature_weapon_id": 13128,
+      "expert_name": "高维数据：殷红震慑",
+      "expert_id": 110502,
+      "weekly_name": "终幕舞鞋",
+      "weekly_id": 110003,
+      "recommended_skills": {
+        "0": 5,
+        "1": 12,
+        "2": 5,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【通用】【派派】【6+5】半辅助半异常副C"
+    },
+    "1291": {
+      "name": "雨果",
+      "rarity": "S",
+      "element_type": 202,
+      "profession": 1,
+      "signature_weapon_id": 14129,
+      "expert_name": "高维数据：凶刑讣告",
+      "expert_id": 110501,
+      "weekly_name": "终幕舞鞋",
+      "weekly_id": 110003,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 11,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0+1】专武雨果养成方案"
+    },
+    "1301": {
+      "name": "奥菲丝&「鬼火」",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 1,
+      "signature_weapon_id": 14130,
+      "expert_name": "高维数据：鞘翅秽种",
+      "expert_id": 110510,
+      "weekly_name": "猩红引擎",
+      "weekly_id": 110004,
+      "recommended_skills": {
+        "0": 9,
+        "1": 11,
+        "2": 7,
+        "3": 11,
+        "5": 7,
+        "6": 7
+      },
+      "recommended_plan_name": "【0~6+1】奥菲斯&「鬼火」养成方案"
+    },
+    "1311": {
+      "name": "耀嘉音",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 4,
+      "signature_weapon_id": 14131,
+      "expert_name": "高维数据：游鳞雷动",
+      "expert_id": 110508,
+      "weekly_name": "终幕舞鞋",
+      "weekly_id": 110003,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 11,
+        "3": 12,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【6+1】耀嘉音副C输出位方案"
+    },
+    "1321": {
+      "name": "伊芙琳",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 1,
+      "signature_weapon_id": 14132,
+      "expert_name": "高维数据：钢铁恶意",
+      "expert_id": 110504,
+      "weekly_name": "猩红引擎",
+      "weekly_id": 110004,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 7,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0~6+1】伊芙琳养成方案"
+    },
+    "1331": {
+      "name": "薇薇安",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 3,
+      "signature_weapon_id": 14133,
+      "expert_name": "高维数据：游鳞雷动",
+      "expert_id": 110508,
+      "weekly_name": "狂信之塑",
+      "weekly_id": 110005,
+      "recommended_skills": {
+        "0": 11,
+        "1": 10,
+        "2": 6,
+        "3": 9,
+        "5": 7,
+        "6": 10
+      },
+      "recommended_plan_name": "【0~1+1】平民薇薇安养成方案"
+    },
+    "1341": {
+      "name": "照",
+      "rarity": "S",
+      "element_type": 202,
+      "profession": 5,
+      "signature_weapon_id": 14134,
+      "expert_name": "高维数据：淬刺蚀芯",
+      "expert_id": 110513,
+      "weekly_name": "浊纹晶质",
+      "weekly_id": 110008,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 6,
+        "3": 11,
+        "5": 7,
+        "6": 6
+      },
+      "recommended_plan_name": "【0＋0】平民照养成方案"
+    },
+    "1351": {
+      "name": "波可娜",
+      "rarity": "A",
+      "element_type": 200,
+      "profession": 2,
+      "signature_weapon_id": 13135,
+      "expert_name": "高维数据：潜袭魅影",
+      "expert_id": 110507,
+      "weekly_name": "猩红引擎",
+      "weekly_id": 110004,
+      "recommended_skills": {
+        "0": 5,
+        "1": 12,
+        "2": 5,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【 6+1】满影波可娜培养方案"
+    },
+    "1361": {
+      "name": "「扳机」",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 2,
+      "signature_weapon_id": 14136,
+      "expert_name": "高维数据：索命切割",
+      "expert_id": 110509,
+      "weekly_name": "腥风之握",
+      "weekly_id": 110001,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 7,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0+0】扳机通用养成方案"
+    },
+    "1371": {
+      "name": "仪玄",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 6,
+      "signature_weapon_id": 14137,
+      "expert_name": "高维数据：鞘翅秽种",
+      "expert_id": 110510,
+      "weekly_name": "塑炼遗蜕",
+      "weekly_id": 110006,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 11,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0+1】专武仪玄养成方案"
+    },
+    "1381": {
+      "name": "零号·安比",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 1,
+      "signature_weapon_id": 14138,
+      "expert_name": "高维数据：索命切割",
+      "expert_id": 110509,
+      "weekly_name": "活态驱动",
+      "weekly_id": 110002,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 9,
+        "3": 11,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "【0~1+1】专武零号安比养成方案"
+    },
+    "1391": {
+      "name": "橘福福",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 2,
+      "signature_weapon_id": 14139,
+      "expert_name": "高维数据：鞘翅秽种",
+      "expert_id": 110510,
+      "weekly_name": "塑炼遗蜕",
+      "weekly_id": 110006,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 11,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0＋0】平民橘福福大师姐养成方案"
+    },
+    "1401": {
+      "name": "爱丽丝",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 3,
+      "signature_weapon_id": 14140,
+      "expert_name": "高维数据：诡运毒锋",
+      "expert_id": 110511,
+      "weekly_name": "狂信之塑",
+      "weekly_id": 110005,
+      "recommended_skills": {
+        "0": 9,
+        "1": 9,
+        "2": 7,
+        "3": 9,
+        "5": 7,
+        "6": 7
+      },
+      "recommended_plan_name": "【0~6+1】爱丽丝养成方案"
+    },
+    "1411": {
+      "name": "柚叶",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 4,
+      "signature_weapon_id": 14141,
+      "expert_name": "高维数据：诡运毒锋",
+      "expert_id": 110511,
+      "weekly_name": "狂信之塑",
+      "weekly_id": 110005,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 6,
+        "3": 11,
+        "5": 7,
+        "6": 6
+      },
+      "recommended_plan_name": "【0+0】柚叶养成方案"
+    },
+    "1421": {
+      "name": "潘引壶",
+      "rarity": "A",
+      "element_type": 200,
+      "profession": 5,
+      "signature_weapon_id": 13142,
+      "expert_name": "高维数据：鞘翅秽种",
+      "expert_id": 110510,
+      "weekly_name": "塑炼遗蜕",
+      "weekly_id": 110006,
+      "recommended_skills": {
+        "0": 5,
+        "1": 12,
+        "2": 5,
+        "3": 12,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0~6+1】潘引壶养成方案"
+    },
+    "1431": {
+      "name": "叶瞬光",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 1,
+      "signature_weapon_id": 14143,
+      "expert_name": "高维数据：淬刺蚀芯",
+      "expert_id": 110513,
+      "weekly_name": "浊纹晶质",
+      "weekly_id": 110008,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 10,
+        "3": 12,
+        "5": 7,
+        "6": 10
+      },
+      "recommended_plan_name": "【0+1】叶瞬光标准养成方案"
+    },
+    "1441": {
+      "name": "真斗",
+      "rarity": "A",
+      "element_type": 201,
+      "profession": 6,
+      "signature_weapon_id": 13144,
+      "expert_name": "高维数据：蚀梦残铁",
+      "expert_id": 110512,
+      "weekly_name": "秽红晶刺",
+      "weekly_id": 110007,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 12,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "【0~6+1】狛野真斗输出方案"
+    },
+    "1451": {
+      "name": "卢西娅",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 4,
+      "signature_weapon_id": 14145,
+      "expert_name": "高维数据：蚀梦残铁",
+      "expert_id": 110512,
+      "weekly_name": "秽红晶刺",
+      "weekly_id": 110007,
+      "recommended_skills": {
+        "0": 6,
+        "1": 11,
+        "2": 6,
+        "3": 10,
+        "5": 7,
+        "6": 10
+      },
+      "recommended_plan_name": "【0+0】卢西娅低金养成方案"
+    },
+    "1461": {
+      "name": "「席德」",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 1,
+      "signature_weapon_id": 14146,
+      "expert_name": "高维数据：索命切割",
+      "expert_id": 110509,
+      "weekly_name": "塑炼遗蜕",
+      "weekly_id": 110006,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 6,
+        "3": 11,
+        "5": 7,
+        "6": 6
+      },
+      "recommended_plan_name": "【0+0】平民席德养成方案"
+    },
+    "1471": {
+      "name": "般岳",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 6,
+      "signature_weapon_id": 14147,
+      "expert_name": "高维数据：鞘翅秽种",
+      "expert_id": 110510,
+      "weekly_name": "秽红晶刺",
+      "weekly_id": 110007,
+      "recommended_skills": {
+        "0": 11,
+        "1": 12,
+        "2": 10,
+        "3": 11,
+        "5": 7,
+        "6": 6
+      },
+      "recommended_plan_name": "【0+0】平民般岳养成方案"
+    },
+    "1481": {
+      "name": "琉音",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 2,
+      "signature_weapon_id": 14148,
+      "expert_name": "高维数据：潜袭魅影",
+      "expert_id": 110507,
+      "weekly_name": "塑炼遗蜕",
+      "weekly_id": 110006,
+      "recommended_skills": {
+        "0": 6,
+        "1": 11,
+        "2": 6,
+        "3": 10,
+        "5": 7,
+        "6": 10
+      },
+      "recommended_plan_name": "【0+0】平民客服小琉养成方案"
+    },
+    "1491": {
+      "name": "千夏",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 4,
+      "signature_weapon_id": 14149,
+      "expert_name": "高维数据：喋血秽羽",
+      "expert_id": 110514,
+      "weekly_name": "浊纹晶质",
+      "weekly_id": 110008,
+      "recommended_skills": {
+        "0": 10,
+        "1": 11,
+        "2": 9,
+        "3": 11,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "【0＋0】平民千千的夏养成方案"
+    },
+    "1501": {
+      "name": "爱芮",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 3,
+      "signature_weapon_id": 14150,
+      "expert_name": "高维数据：拳坠如陨",
+      "expert_id": 110506,
+      "weekly_name": "浊纹晶质",
+      "weekly_id": 110008,
+      "recommended_skills": {
+        "0": 11,
+        "1": 9,
+        "2": 9,
+        "3": 10,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "【0～6+1】爱芮带专武养成方案"
+    },
+    "1511": {
+      "name": "南宫羽",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 2,
+      "signature_weapon_id": 14151,
+      "expert_name": "高维数据：淬刺蚀芯",
+      "expert_id": 110513,
+      "weekly_name": "吮髓之棘",
+      "weekly_id": 110009,
+      "recommended_skills": {
+        "0": 11,
+        "1": 9,
+        "2": 3,
+        "3": 9,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "0+0南宫羽养成方案"
+    },
+    "1521": {
+      "name": "希希芙",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 1,
+      "signature_weapon_id": 14152,
+      "expert_name": "高维数据：喋血秽羽",
+      "expert_id": 110514,
+      "weekly_name": "塑炼遗蜕",
+      "weekly_id": 110006,
+      "recommended_skills": {
+        "0": 12,
+        "1": 11,
+        "2": 3,
+        "3": 11,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "【0+0】平民希希芙养成方案"
+    },
+    "1531": {
+      "name": "星徽·比利",
+      "rarity": "S",
+      "element_type": 200,
+      "profession": 6,
+      "signature_weapon_id": 14153,
+      "expert_name": "高维数据：喋血秽羽",
+      "expert_id": 110514,
+      "weekly_name": "浊纹晶质",
+      "weekly_id": 110008,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 6,
+        "3": 12,
+        "5": 7,
+        "6": 8
+      },
+      "recommended_plan_name": "【0-6+1】专武星徽·比利养成方案"
+    },
+    "1541": {
+      "name": "普罗米娅",
+      "rarity": "S",
+      "element_type": 202,
+      "profession": 3,
+      "signature_weapon_id": 14154,
+      "expert_name": "高维数据：诡运毒锋",
+      "expert_id": 110511,
+      "weekly_name": "吮髓之棘",
+      "weekly_id": 110009,
+      "recommended_skills": {
+        "0": 7,
+        "1": 11,
+        "2": 7,
+        "3": 9,
+        "5": 7,
+        "6": 7
+      },
+      "recommended_plan_name": "【0+0】平民普罗米娅养成方案"
+    },
+    "1551": {
+      "name": "佩洛伊斯",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 1,
+      "signature_weapon_id": 14155,
+      "expert_name": "高维数据：深蚀回路",
+      "expert_id": 110515,
+      "weekly_name": "刻命残蜕",
+      "weekly_id": 110010,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 7,
+        "3": 12,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "【2+1】佩洛伊斯平民养成方案推荐"
+    },
+    "1561": {
+      "name": "维琳娜",
+      "rarity": "S",
+      "element_type": 204,
+      "profession": 3,
+      "signature_weapon_id": 14156,
+      "expert_name": "高维数据：深蚀回路",
+      "expert_id": 110515,
+      "weekly_name": "刻命残蜕",
+      "weekly_id": 110010,
+      "recommended_skills": {
+        "0": 9,
+        "1": 12,
+        "2": 7,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "0-6+1维琳娜毕业面板参考"
+    },
+    "1571": {
+      "name": "诺姆",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 2,
+      "signature_weapon_id": 14157,
+      "expert_name": "高维数据：深蚀回路",
+      "expert_id": 110515,
+      "weekly_name": "刻命残蜕",
+      "weekly_id": 110010,
+      "recommended_skills": {
+        "0": 9,
+        "1": 12,
+        "2": 7,
+        "3": 12,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0+0】诺姆平民养成方案"
+    },
+    "1581": {
+      "name": "蕾米埃尔",
+      "rarity": "S",
+      "element_type": 300,
+      "profession": 3,
+      "signature_weapon_id": 14158,
+      "expert_name": "高维数据：深蚀回路",
+      "expert_id": 110515,
+      "weekly_name": "刻命残蜕",
+      "weekly_id": 110010,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 1,
+        "3": 12,
+        "5": 7,
+        "6": 12
+      },
+      "recommended_plan_name": "0-6+1蕾米埃尔养成方案与面板参考"
+    },
+    "1591": {
+      "name": "希格莉德",
+      "rarity": "S",
+      "element_type": 202,
+      "profession": 1,
+      "signature_weapon_id": 14159,
+      "expert_name": "高维数据：蚀梦残铁",
+      "expert_id": 110512,
+      "weekly_name": "秽红晶刺",
+      "weekly_id": 110007,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 6,
+        "3": 12,
+        "5": 7,
+        "6": 8
+      },
+      "recommended_plan_name": "0+0希格莉德养成方案"
+    },
+    "1601": {
+      "name": "挽昼",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 7,
+      "signature_weapon_id": 14160,
+      "expert_name": "高维数据：劣梦残纱",
+      "expert_id": 110517,
+      "weekly_name": "劫日凶刃",
+      "weekly_id": 110012,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 7,
+        "3": 12,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "【0+0】挽昼平民养成推荐"
+    },
+    "1611": {
+      "name": "克拉蕾",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 7,
+      "signature_weapon_id": 14161,
+      "expert_name": "高维数据：拟造核心",
+      "expert_id": 110516,
+      "weekly_name": "赝造离核",
+      "weekly_id": 110011,
+      "recommended_skills": {
+        "0": 11,
+        "1": 11,
+        "2": 7,
+        "3": 11,
+        "5": 7,
+        "6": 7
+      },
+      "recommended_plan_name": "【0+0】克拉蕾平民毕业方案"
+    },
+    "1621": {
+      "name": "洛克茜",
+      "rarity": "S",
+      "element_type": 204,
+      "profession": 2,
+      "signature_weapon_id": 14162,
+      "expert_name": "高维数据：拟造核心",
+      "expert_id": 110516,
+      "weekly_name": "赝造离核",
+      "weekly_id": 110011,
+      "recommended_skills": {
+        "0": 1,
+        "1": 12,
+        "2": 1,
+        "3": 12,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "0+0洛克茜养成方案&毕业面板参考"
+    },
+    "1631": {
+      "name": "赛维里安",
+      "rarity": "S",
+      "element_type": 204,
+      "profession": 1,
+      "signature_weapon_id": 14163,
+      "expert_name": "高维数据：拟造核心",
+      "expert_id": 110516,
+      "weekly_name": "刻命残蜕",
+      "weekly_id": 110010,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 9,
+        "3": 12,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "赛维里安0-6+1加点/配装/毕业面板参考"
+    },
+    "1641": {
+      "name": "菲欧妮",
+      "rarity": "S",
+      "element_type": 201,
+      "profession": 3,
+      "signature_weapon_id": 14164,
+      "expert_name": "高维数据：喋血秽羽",
+      "expert_id": 110514,
+      "weekly_name": "赝造离核",
+      "weekly_id": 110011,
+      "recommended_skills": {
+        "0": 12,
+        "1": 12,
+        "2": 7,
+        "3": 12,
+        "5": 7,
+        "6": 9
+      },
+      "recommended_plan_name": "菲欧妮0-6+1配装/加点/毕业面板参考"
+    },
+    "1651": {
+      "name": "卡芙卡",
+      "rarity": "S",
+      "element_type": 203,
+      "profession": 3,
+      "signature_weapon_id": 14165,
+      "is_teaser": true,
+      "expert_name": "高维数据：诡运毒锋",
+      "expert_id": 110511,
+      "weekly_name": "吮髓之棘",
+      "weekly_id": 110009,
+      "recommended_skills": {
+        "0": 9,
+        "1": 12,
+        "2": 7,
+        "3": 9,
+        "5": 7,
+        "6": 7
+      },
+      "recommended_plan_name": "官方推荐加点"
+    },
+    "1661": {
+      "name": "知更鸟",
+      "rarity": "S",
+      "element_type": 205,
+      "profession": 5,
+      "signature_weapon_id": 14166,
+      "expert_name": "高维数据：劣梦残纱",
+      "expert_id": 110517,
+      "weekly_name": "劫日凶刃",
+      "weekly_id": 110012,
+      "recommended_skills": {
+        "0": 1,
+        "1": 12,
+        "2": 1,
+        "3": 11,
+        "5": 7,
+        "6": 11
+      },
+      "recommended_plan_name": "知更鸟0-6+1养成方案&毕业面板参考"
+    },
+    "1671": {
+      "name": "塞西莉亚",
+      "rarity": "S",
+      "element_type": 204,
+      "profession": 4,
+      "is_teaser": true,
+      "expert_name": "高维数据：淬刺蚀芯",
+      "expert_id": 110513,
+      "weekly_name": "浊纹晶质",
+      "weekly_id": 110008,
+      "recommended_skills": {
+        "0": 9,
+        "1": 12,
+        "2": 7,
+        "3": 9,
+        "5": 7,
+        "6": 7
+      },
+      "recommended_plan_name": "官方推荐加点"
+    }
+  }
+}

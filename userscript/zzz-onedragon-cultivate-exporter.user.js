@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         绝区零 OneDragon 养成材料快照采集器
 // @namespace    https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
-// @version      0.5.1
-// @description  在绝区零官方养成指南页采集已拥有代理人练度、官网推荐技能目标、音擎和背包库存，支持按需加选未拥有及预告代理人并增量补采核心材料，生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
+// @version      0.6.0
+// @description  在绝区零官方养成指南页采集个人代理人练度、官网推荐方案、音擎仓库与实时背包库存（配合插件内置静态游戏库，以最小覆盖探针快速扫全游库存，并自动补采新版本未收录角色），生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
 // @author       lonelyman0108
 // @license      MIT
 // @homepageURL  https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
@@ -20,6 +20,10 @@
   'use strict';
 
   const SCHEMA_VERSION = 'cultivate_snapshot_v1';
+  // @catalog-start (由 scripts/sync_game_catalog.py 自动同步，请勿手工改写)
+  const CATALOG_PROBE_IDS = [1011, 1041, 1051, 1071, 1331, 1491, 1561, 1601, 1101, 1371, 1511, 1611, 1021, 1081, 1261, 1361, 1401, 1581];
+  const CATALOG_KNOWN_IDS = new Set([1011, 1021, 1031, 1041, 1051, 1061, 1071, 1081, 1091, 1101, 1111, 1121, 1131, 1141, 1151, 1161, 1171, 1181, 1191, 1201, 1211, 1221, 1241, 1251, 1261, 1271, 1281, 1291, 1301, 1311, 1321, 1331, 1341, 1351, 1361, 1371, 1381, 1391, 1401, 1411, 1421, 1431, 1441, 1451, 1461, 1471, 1481, 1491, 1501, 1511, 1521, 1531, 1541, 1551, 1561, 1571, 1581, 1591, 1601, 1611, 1621, 1631, 1641, 1651, 1661, 1671]);
+  // @catalog-end
   const PAGE_WIN = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const IS_GLOBAL = location.hostname.includes('hoyolab.com');
   const API_HOST_LIST = IS_GLOBAL ? 'sg-act-public-api.hoyolab.com' : 'act-api-takumi.mihoyo.com';
@@ -586,6 +590,7 @@
       avatarMaterials: {},
       completeIds: new Set(),
       extraDetailFetchedIds: new Set(),
+      probedWeaponProfessions: new Set(),
     };
   }
 
@@ -1937,9 +1942,73 @@
       PAGE_WIN.__odLastSnapshotJson = '';
     }
 
+    function resolveProbeWeaponId(av) {
+      return av.signature_weapon_id
+        || (av.equipped_weapon && av.equipped_weapon.weapon_id)
+        || (state.weapons.find((w) => w.profession === av.profession) || {}).weapon_id
+        || 0;
+    }
+
+    function isCatalogProbeMode() {
+      if (!CATALOG_PROBE_IDS.length || !state.avatars.length) return false;
+      const byId = new Map(state.avatars.map((a) => [a.avatar_id, a]));
+      return CATALOG_PROBE_IDS.every((id) => {
+        const av = byId.get(id);
+        return Boolean(av && !av.is_teaser);
+      });
+    }
+
     function getTargetAvatars() {
-      const extras = state.avatars.filter((avatar) => !avatar.unlocked && state.extraIds.has(avatar.avatar_id));
-      return [...getUnlockedAvatars(), ...extras];
+      if (!isCatalogProbeMode()) {
+        const extras = state.avatars.filter((avatar) => !avatar.unlocked && state.extraIds.has(avatar.avatar_id));
+        return [...getUnlockedAvatars(), ...extras];
+      }
+      const byId = new Map(state.avatars.map((avatar) => [avatar.avatar_id, avatar]));
+      const chosenIds = new Set();
+      const targets = [];
+      const addIfPresent = (avatar) => {
+        if (!avatar || chosenIds.has(avatar.avatar_id)) return;
+        chosenIds.add(avatar.avatar_id);
+        targets.push(avatar);
+      };
+      // 1) 优先用紧凑覆盖探针集一次性扫全游材料家族的背包库存（先已拥有、后未拥有）
+      const probeAvatars = CATALOG_PROBE_IDS.map((id) => byId.get(id)).filter(Boolean);
+      for (const av of probeAvatars) if (av.unlocked) addIfPresent(av);
+      for (const av of probeAvatars) if (!av.unlocked) addIfPresent(av);
+      // 2) 校验每个已实装特性至少有一位探针具备可用音擎，否则从名单中选取同特性备用角色补齐
+      const coveredWeaponProfs = new Set(
+        targets
+          .filter((av) => av.profession > 0 && !av.is_teaser && resolveProbeWeaponId(av) > 0)
+          .map((av) => av.profession)
+      );
+      const presentProfs = new Set(
+        state.avatars
+          .filter((av) => av.profession > 0 && !av.is_teaser)
+          .map((av) => av.profession)
+      );
+      for (const prof of presentProfs) {
+        if (coveredWeaponProfs.has(prof)) continue;
+        const backup = state.avatars.find(
+          (av) =>
+            av.profession === prof
+            && !av.is_teaser
+            && !chosenIds.has(av.avatar_id)
+            && resolveProbeWeaponId(av) > 0
+        );
+        if (backup) {
+          addIfPresent(backup);
+          coveredWeaponProfs.add(prof);
+        }
+      }
+      // 3) 自动补采尚未收录进插件内置静态库的新版本/预告代理人
+      for (const av of state.avatars) {
+        if (!CATALOG_KNOWN_IDS.has(av.avatar_id)) addIfPresent(av);
+      }
+      // 4) 若用户仍在「未拥有」手动加选了特定角色，也纳入采集
+      for (const av of state.avatars) {
+        if (!av.unlocked && state.extraIds.has(av.avatar_id)) addIfPresent(av);
+      }
+      return targets;
     }
 
     function getPendingTargets() {
@@ -1968,12 +2037,24 @@
 
     function prepareSelection() {
       const owned = getUnlockedAvatars().length;
-      state.probeCount = owned + state.extraIds.size;
+      const targets = getTargetAvatars();
+      state.probeCount = targets.length;
       syncProbedIdsFromCache();
       const pendingCount = getPendingTargets().length;
       const reusedCount = Math.max(0, state.probeCount - pendingCount);
       state.stage2State = 'pending';
-      if (reusedCount > 0 && pendingCount > 0) {
+      if (isCatalogProbeMode()) {
+        const unknownCount = state.avatars.filter((av) => !CATALOG_KNOWN_IDS.has(av.avatar_id)).length;
+        const extraHint = state.extraIds.size > 0 ? ` + 加选 ${state.extraIds.size}` : '';
+        const unknownHint = unknownCount > 0 ? ` + 新角色 ${unknownCount}` : '';
+        if (reusedCount > 0 && pendingCount > 0) {
+          state.stage2Detail = `最小覆盖探针 ${state.probeCount} 位（补采 ${pendingCount} 位）`;
+        } else if (reusedCount > 0 && pendingCount === 0 && hasCachedInventory()) {
+          state.stage2Detail = `最小覆盖探针 ${state.probeCount} 位（已缓存，可直接更新）`;
+        } else {
+          state.stage2Detail = `最小覆盖探针 ${state.probeCount} 位${unknownHint}${extraHint}（扫全游库存）`;
+        }
+      } else if (reusedCount > 0 && pendingCount > 0) {
         state.stage2Detail = `已拥有 ${owned} + 加选 ${state.extraIds.size}（补采 ${pendingCount} 位）`;
       } else if (reusedCount > 0 && pendingCount === 0 && hasCachedInventory()) {
         state.stage2Detail = `已拥有 ${owned} + 加选 ${state.extraIds.size}（已缓存，可直接更新）`;
@@ -2262,6 +2343,9 @@
       if (state.probedIds.has(avatarId)) {
         return `<span class="od-badge od-b-probed">${ICONS.checkXs}<span>已采</span></span>`;
       }
+      if (!state.running && state.lastJson && isCatalogProbeMode() && CATALOG_KNOWN_IDS.has(avatarId)) {
+        return '<span class="od-badge od-b-meta">内置映射</span>';
+      }
       return '';
     }
 
@@ -2497,8 +2581,8 @@
         } else if (shouldReadOnly) {
           await readRoster({ switchToLocked: true });
         } else {
-          await readRoster({ switchToLocked: false });
-          if (!state.abortRequested && state.rosterQuery) {
+          const rosterRes = await readRoster({ switchToLocked: false });
+          if (!state.abortRequested && state.rosterQuery && !(rosterRes && rosterRes.roleSwitched)) {
             if (state.probeCount === 0) {
               const hasLocked = state.avatars.some((avatar) => !avatar.unlocked);
               if (hasLocked) state.filterMode = 'locked';
@@ -2530,7 +2614,7 @@
     collectBtn.addEventListener('click', () => runWorkflow('auto'));
     rosterBtn.addEventListener('click', () => runWorkflow('roster'));
 
-    async function readRoster({ switchToLocked = true } = {}) {
+    async function readRoster({ switchToLocked = true, _retryDepth = 0 } = {}) {
       state.rosterQuery = '';
       state.avatars = [];
       state.weapons = [];
@@ -2549,14 +2633,42 @@
       syncRelayButtons();
       renderAvatarList();
 
+      const handleStage1RoleSwitch = async () => {
+        if (_retryDepth < 2) {
+          await readRoster({ switchToLocked: true, _retryDepth: _retryDepth + 1 });
+          if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
+          return { roleSwitched: true };
+        }
+        state.rosterQuery = '';
+        state.avatars = [];
+        state.weapons = [];
+        state.weaponMap.clear();
+        state.stage1State = 'stopped';
+        state.stage1Detail = '账号频繁变更，已停止';
+        setStatus('账号或区服频繁变更，已停止读取，请确认当前账号后重试。', 'warn');
+        return { roleSwitched: true };
+      };
+
       try {
         // ── 阶段 1：读取账号、代理人练度与音擎仓库 ──
         setStatus('阶段 1：正在识别绝区零账号并读取全量代理人列表...', 'working');
         const role = await resolveRole();
         const q = roleQuery(role);
         const cachedData = entry => !state.hasReadOnce && entry && roleQuery(entry) === q && entry.data;
-        if (state.abortRequested) return;
-        const basicEntries = await readBasicEntries(q, cachedData(captured.basicList));
+        if (state.abortRequested) return { roleSwitched: false };
+        let basicEntries;
+        try {
+          basicEntries = await readBasicEntries(q, cachedData(captured.basicList));
+        } catch (err) {
+          if (!state.abortRequested && roleQuery(await resolveRole()) !== q) {
+            return await handleStage1RoleSwitch();
+          }
+          throw err;
+        }
+        if (state.abortRequested) return { roleSwitched: false };
+        if (roleQuery(await resolveRole()) !== q) {
+          return await handleStage1RoleSwitch();
+        }
         const unlockedIds = basicEntries
           .filter((e) => e.unlocked && e.avatar && e.avatar.id)
           .map((e) => Number(e.avatar.id));
@@ -2564,6 +2676,9 @@
         const detailMap = new Map();
         for (let i = 0; i < unlockedIds.length; i += 10) {
           if (state.abortRequested) break;
+          if (roleQuery(await resolveRole()) !== q) {
+            return await handleStage1RoleSwitch();
+          }
           const chunk = unlockedIds.slice(i, i + 10);
           const doneNum = Math.min(i + chunk.length, unlockedIds.length);
           state.stage1Detail = `正在读取代理人详细练度 (${doneNum}/${unlockedIds.length})`;
@@ -2572,18 +2687,30 @@
           syncPipelineUI();
           setStatus(`阶段 1：正在读取已拥有代理人详细练度 (${doneNum} / ${unlockedIds.length})...`, 'working');
 
-          const detData = await apiRequest(
-            `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/batch_avatar_detail_v2?${q}`,
-            'POST',
-            {
-              avatar_list: chunk.map((id) => ({
-                avatar_id: id,
-                is_teaser: false,
-                teaser_need_weapon: false,
-                teaser_sp_skill: false,
-              })),
+          let detData;
+          try {
+            detData = await apiRequest(
+              `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/batch_avatar_detail_v2?${q}`,
+              'POST',
+              {
+                avatar_list: chunk.map((id) => ({
+                  avatar_id: id,
+                  is_teaser: false,
+                  teaser_need_weapon: false,
+                  teaser_sp_skill: false,
+                })),
+              }
+            );
+          } catch (err) {
+            if (!state.abortRequested && roleQuery(await resolveRole()) !== q) {
+              return await handleStage1RoleSwitch();
             }
-          );
+            throw err;
+          }
+          if (state.abortRequested) break;
+          if (roleQuery(await resolveRole()) !== q) {
+            return await handleStage1RoleSwitch();
+          }
           for (const item of (detData && detData.list) || []) {
             if (item && item.avatar && item.avatar.id) {
               detailMap.set(Number(item.avatar.id), item);
@@ -2592,17 +2719,31 @@
           if (i + 10 < unlockedIds.length && !state.abortRequested) await sleep(350);
         }
 
-        if (state.abortRequested) return;
+        if (state.abortRequested) return { roleSwitched: false };
+        if (roleQuery(await resolveRole()) !== q) {
+          return await handleStage1RoleSwitch();
+        }
 
         state.stage1Detail = '正在读取音擎目录与仓库记录...';
         state.progressPct = 15;
         syncPipelineUI();
         setStatus('阶段 1：正在读取音擎目录与仓库持有记录...', 'working');
 
-        const itemData = cachedData(captured.itemList) || await apiRequest(
-          `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/item_list?avatar_id=1011&${q}`
-        );
-        if (state.abortRequested) return;
+        let itemData;
+        try {
+          itemData = cachedData(captured.itemList) || await apiRequest(
+            `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/item_list?avatar_id=1011&${q}`
+          );
+        } catch (err) {
+          if (!state.abortRequested && roleQuery(await resolveRole()) !== q) {
+            return await handleStage1RoleSwitch();
+          }
+          throw err;
+        }
+        if (state.abortRequested) return { roleSwitched: false };
+        if (roleQuery(await resolveRole()) !== q) {
+          return await handleStage1RoleSwitch();
+        }
 
         const avatars = [];
         for (const entry of basicEntries) {
@@ -2676,6 +2817,7 @@
             : locked.length ? '可在「未拥有」中加选，留空则只采集已拥有。' : '已拥有全部代理人。';
           setStatus(`${hint}确认后点击「开始采集材料」。`);
         }
+        return { roleSwitched: false };
       } finally {
         if (!state.rosterQuery) rolePill.textContent = '未读取账号';
         if (state.abortRequested) {
@@ -2718,13 +2860,20 @@
         const cache = state.materialCache;
         syncProbedIdsFromCache();
 
+        const catalogMode = isCatalogProbeMode();
         const pendingTargets = targets.filter((av) => !cache.completeIds.has(av.avatar_id));
         const reusedCount = targets.length - pendingTargets.length;
 
-        // 为新勾选的未拥有/预告角色按批补读官网推荐技能方案（每 10 位仅 1 次批量请求，失败不影响主采集）
+        // 为未收录的新角色或手动加选的未拥有/预告角色按批补读官网推荐技能方案（每 10 位仅 1 次批量请求；普通非零 retcode 不阻塞主采集，致命错误/429/风控立即中止阶段 2）
         const pendingExtraDetails = targets.filter(
-          (av) => !av.unlocked && !cache.extraDetailFetchedIds.has(av.avatar_id)
+          (av) =>
+            !av.unlocked
+            && !cache.extraDetailFetchedIds.has(av.avatar_id)
+            && (!catalogMode || !CATALOG_KNOWN_IDS.has(av.avatar_id) || state.extraIds.has(av.avatar_id))
         );
+        let fatalStage2Error = null;
+        let consecutiveFailures = 0;
+
         for (let i = 0; i < pendingExtraDetails.length && !state.abortRequested; i += 10) {
           const roleBefore = await resolveRole();
           if (roleQuery(roleBefore) !== state.rosterQuery) {
@@ -2734,7 +2883,7 @@
           }
           const chunk = pendingExtraDetails.slice(i, i + 10);
           let detData = null;
-          let fatalExtraDetailErr = false;
+          let extraBatchErr = null;
           try {
             detData = await apiRequest(
               `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/batch_avatar_detail_v2?${q}`,
@@ -2749,7 +2898,7 @@
               }
             );
           } catch (err) {
-            if (!err || !err.retcode) fatalExtraDetailErr = true;
+            extraBatchErr = err || new Error('补读推荐方案接口异常');
           }
           const roleAfter = await resolveRole();
           if (roleQuery(roleAfter) !== state.rosterQuery) {
@@ -2757,7 +2906,21 @@
             if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
             return;
           }
-          if (fatalExtraDetailErr) break;
+          if (extraBatchErr) {
+            if (!extraBatchErr.retcode) {
+              fatalStage2Error = extraBatchErr;
+              issues.push(`补读推荐方案失败：${extraBatchErr.message || '接口异常'}`);
+              break;
+            }
+            consecutiveFailures += 1;
+            if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+              fatalStage2Error = new Error(`连续 ${consecutiveFailures} 次接口异常，已中止后续请求以规避风控`);
+              issues.push(fatalStage2Error.message);
+              break;
+            }
+            continue;
+          }
+          consecutiveFailures = 0;
           if (detData) {
             const detById = new Map();
             for (const item of detData.list || []) {
@@ -2768,7 +2931,11 @@
             for (const av of chunk) {
               if (!detById.has(av.avatar_id)) continue;
               cache.extraDetailFetchedIds.add(av.avatar_id);
-              const rec = extractRecommendedPlan(detById.get(av.avatar_id));
+              const detItem = detById.get(av.avatar_id);
+              if (detItem && detItem.avatar && detItem.avatar.signature_weapon_id && !av.signature_weapon_id) {
+                av.signature_weapon_id = Number(detItem.avatar.signature_weapon_id);
+              }
+              const rec = extractRecommendedPlan(detItem);
               if (Object.keys(rec.recommended_skills).length > 0) {
                 av.recommended_skills = rec.recommended_skills;
                 av.recommended_plan_name = rec.recommended_plan_name;
@@ -2788,11 +2955,16 @@
           '100941': '「仓鼠笼」访问器',
         };
 
-        let consecutiveFailures = 0;
-
-        for (let i = 0; i < pendingTargets.length; i++) {
+        for (let i = 0; i < pendingTargets.length && !fatalStage2Error; i++) {
           if (i > 0 && !state.abortRequested) await sleep(850 + Math.floor(Math.random() * 350));
           if (state.abortRequested) break;
+          const roleBeforeCalc = await resolveRole();
+          if (roleQuery(roleBeforeCalc) !== state.rosterQuery) {
+            state.probingAvatarId = 0;
+            await readRoster({ switchToLocked: true });
+            if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
+            return;
+          }
           const av = pendingTargets[i];
           const prevProbing = state.probingAvatarId;
           state.probingAvatarId = av.avatar_id;
@@ -2809,11 +2981,9 @@
           const level = av.unlocked ? `Lv.${av.level}` : (av.is_teaser ? '预告' : '未拥有');
           setStatus(`阶段 2：正在采集 ${doneSoFar + 1} / ${targets.length} · ${av.name}（${av.rarity} 级 · ${level}）的核心材料映射与背包库存...`, 'working');
 
-          // 探针音擎优先选用专属音擎，确保三阶音擎组件库存与代理人特性对齐
-          const wpId = av.signature_weapon_id
-            || (av.equipped_weapon && av.equipped_weapon.weapon_id)
-            || (state.weapons.find((w) => w.profession === av.profession) || {}).weapon_id
-            || 0;
+          // 探针音擎优先选用专属音擎，确保三阶音擎组件库存与代理人特性对齐；严格排除预告角色
+          const wpId = resolveProbeWeaponId(av);
+          const isTeaser = Boolean(av.is_teaser);
 
           const payload = {
             avatar_id: av.avatar_id,
@@ -2823,8 +2993,8 @@
             skills: [0, 1, 2, 3, 6].map((st) => ({ skill_type: st, init_level: 1, level: 12 }))
               .concat([{ skill_type: 5, init_level: 1, level: 7 }]),
           };
-          if (av.is_teaser && !av.unlocked) payload.is_teaser = true;
-          if (wpId && (av.unlocked || av.signature_weapon_id)) {
+          if (isTeaser) payload.is_teaser = true;
+          if (wpId && !isTeaser && (av.unlocked || av.signature_weapon_id || catalogMode)) {
             payload.weapon_info = {
               weapon_id: wpId,
               weapon_init_level: 0,
@@ -2833,7 +3003,8 @@
             };
           }
 
-          let calcData;
+          let calcData = null;
+          let calcErr = null;
           try {
             calcData = await apiRequest(
               `https://${API_HOST_CALC}/event/nap_cultivate_tool/user/avatar_calc?${q}`,
@@ -2841,18 +3012,34 @@
               payload,
               true
             );
-            consecutiveFailures = 0;
           } catch (error) {
+            calcErr = error || new Error('接口异常');
+          }
+
+          const roleAfterCalc = await resolveRole();
+          if (roleQuery(roleAfterCalc) !== state.rosterQuery) {
+            state.probingAvatarId = 0;
+            await readRoster({ switchToLocked: true });
+            if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
+            return;
+          }
+
+          if (calcErr) {
             state.probingAvatarId = 0;
             updateCardProbeStateInPlace(av.avatar_id);
-            issues.push(`${av.name} 采集失败：${error.message}`);
-            if (!error.retcode) break;
+            issues.push(`${av.name} 采集失败：${calcErr.message}`);
+            if (!calcErr.retcode) break;
             consecutiveFailures += 1;
             if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
               issues.push(`连续 ${consecutiveFailures} 次接口异常，已中止后续请求以规避风控`);
               break;
             }
             continue;
+          }
+          consecutiveFailures = 0;
+
+          if (payload.weapon_info && av.profession > 0) {
+            cache.probedWeaponProfessions.add(av.profession);
           }
 
           const owns = (calcData && calcData.user_owns_materials) || {};
@@ -2927,6 +3114,19 @@
         const itemNames = { ...cache.itemNames };
         syncProbedIdsFromCache();
 
+        if (catalogMode && !fatalStage2Error && !state.abortRequested && completedTargets.length === targets.length) {
+          const requiredProfs = new Set(
+            state.avatars
+              .filter((av) => av.profession > 0 && !av.is_teaser)
+              .map((av) => av.profession)
+          );
+          const missingWeaponProfs = [...requiredProfs].filter((p) => !cache.probedWeaponProfessions.has(p));
+          if (missingWeaponProfs.length > 0) {
+            const profNames = missingWeaponProfs.map((p) => PROFESSION_LABELS[p] || `特性#${p}`).join('、');
+            issues.push(`缺少「${profNames}」音擎探针，对应音擎组件库存可能不完整`);
+          }
+        }
+
         if (completedTargets.length === 0 && !Object.keys(inventory).length) {
           state.stage2State = state.abortRequested ? 'stopped' : 'error';
           state.stage2Detail = '未生成快照';
@@ -2950,7 +3150,11 @@
             nickname: role.nickname,
             level: role.level,
           },
-          selected_avatar_ids: completedTargets.filter((avatar) => avatar.unlocked).map((avatar) => avatar.avatar_id),
+          selected_avatar_ids: catalogMode
+            ? getUnlockedAvatars()
+                .filter((avatar) => CATALOG_KNOWN_IDS.has(avatar.avatar_id) || cache.completeIds.has(avatar.avatar_id))
+                .map((avatar) => avatar.avatar_id)
+            : completedTargets.filter((avatar) => avatar.unlocked).map((avatar) => avatar.avatar_id),
           avatars: state.avatars,
           weapons: state.weapons,
           inventory,
@@ -2983,15 +3187,17 @@
           );
         } else {
           state.stage2State = 'done';
-          state.stage2Detail = `已完成 · ${completedTargets.length} 位映射 / ${Object.keys(inventory).length} 项库存`;
+          state.stage2Detail = catalogMode
+            ? `已完成 · ${completedTargets.length} 探针 / ${Object.keys(inventory).length} 项全游库存`
+            : `已完成 · ${completedTargets.length} 位映射 / ${Object.keys(inventory).length} 项库存`;
           state.progressPct = 100;
           const reusedHint = reusedCount > 0 && pendingTargets.length === 0
             ? ' · 复用缓存'
             : (reusedCount > 0 ? ` · 补采 ${pendingTargets.length} / 复用 ${reusedCount}` : '');
-          setStatus(
-            `采集完成（${kb} KB${reusedHint}）：${state.avatars.length} 位代理人、${Object.keys(inventory).length} 项库存、${completedTargets.length} 位核心映射。请点击步骤 2 复制快照。`,
-            'success'
-          );
+          const summaryMsg = catalogMode
+            ? `采集完成（${kb} KB${reusedHint}）：${state.avatars.length} 位代理人、${Object.keys(inventory).length} 项全游库存（${completedTargets.length} 探针已覆盖）。请点击步骤 2 复制快照。`
+            : `采集完成（${kb} KB${reusedHint}）：${state.avatars.length} 位代理人、${Object.keys(inventory).length} 项库存、${completedTargets.length} 位核心映射。请点击步骤 2 复制快照。`;
+          setStatus(summaryMsg, 'success');
         }
       } finally {
         state.probingAvatarId = 0;

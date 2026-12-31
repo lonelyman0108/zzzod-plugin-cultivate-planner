@@ -2280,7 +2280,7 @@ def test_official_recommended_preset_batch_dialog_and_default_sync(
             'exported_at': '2026-12-31T10:00:00+08:00',
             'server': 'cn',
             'role': {'uid': '***0001', 'region': 'prod_gf_cn', 'nickname': '测试绳匠', 'level': 60},
-            'selected_avatar_ids': [1091, 1021],
+            'selected_avatar_ids': [1091, 9991],
             'avatars': [
                 {
                     'avatar_id': 1091,
@@ -2297,8 +2297,8 @@ def test_official_recommended_preset_batch_dialog_and_default_sync(
                     'recommended_plan_name': '官方推荐方案',
                 },
                 {
-                    'avatar_id': 1021,
-                    'name': '猫又',
+                    'avatar_id': 9991,
+                    'name': '未收录测试',
                     'rarity': 'S',
                     'element_type': 200,
                     'profession': 1,
@@ -2328,7 +2328,7 @@ def test_official_recommended_preset_batch_dialog_and_default_sync(
             'inventory_by_name': {'丁尼': 500_000},
             'avatar_materials': {
                 '1091': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '浊纹晶质'},
-                '1021': {'expert_name': '高维数据：凶刑讣告', 'weekly_name': '腥风之握'},
+                '9991': {'expert_name': '高维数据：凶刑讣告', 'weekly_name': '腥风之握'},
             },
         }
     )
@@ -2338,7 +2338,7 @@ def test_official_recommended_preset_batch_dialog_and_default_sync(
     app.processEvents()
     by_id = {t.avatar_id: t for t in iface._state.targets}
     assert by_id[1091].target_skills[SkillType.SPECIAL.value] == 11
-    assert by_id[1021].target_skills[SkillType.SPECIAL.value] == 11
+    assert by_id[9991].target_skills[SkillType.SPECIAL.value] == 11
     assert by_id[1371].enabled is False
 
     iface._batch_apply_official_recommended()
@@ -2346,8 +2346,8 @@ def test_official_recommended_preset_batch_dialog_and_default_sync(
     by_id = {t.avatar_id: t for t in iface._state.targets}
     # 1091 已勾选且有推荐数据：普攻现 10 高于推荐 9 须保留 10，其余按推荐更新
     assert by_id[1091].target_skills == {0: 10, 1: 12, 2: 7, 3: 12, 6: 7, 5: 7}
-    # 1021 无推荐数据：保留原目标 11
-    assert by_id[1021].target_skills == {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 7}
+    # 9991 无推荐数据（且不在内置静态库）：保留原目标 11
+    assert by_id[9991].target_skills == {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 7}
     # 1371 未勾选：不受批量预设影响
     assert by_id[1371].target_skills == {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 7}
 
@@ -2372,7 +2372,7 @@ def test_official_recommended_preset_batch_dialog_and_default_sync(
     dlg_no = TargetEditDialog(
         snap.avatars,
         snap.weapon_catalog,
-        existing=by_id[1021],
+        existing=by_id[9991],
         mapped_avatar_ids=snap.complete_mapped_avatar_ids,
         strip_mindscape_bonus=True,
         parent=iface,

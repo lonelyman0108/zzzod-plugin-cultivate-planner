@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .calculator import CultivateCalculator
+from .game_catalog import GameCatalog
 from .material_map import MaterialDungeonRegistry, normalize_material_name
 from .models import (
     AvatarDetail,
@@ -236,7 +237,8 @@ class CultivateSnapshot:
                 )
 
             rec_skills = normalize_recommended_skills(raw_av.get('recommended_skills'))
-            rec_plan_name = str(raw_av.get('recommended_plan_name') or '').strip() if rec_skills else ''
+            raw_plan_name = raw_av.get('recommended_plan_name')
+            rec_plan_name = raw_plan_name.strip() if isinstance(raw_plan_name, str) else ''
 
             avatars.append(
                 AvatarDetail(
@@ -357,8 +359,11 @@ def plan_from_snapshot(
     options: PlannerOptions | None = None,
     strip_mindscape_bonus: bool = True,
     registry: MaterialDungeonRegistry | None = None,
+    catalog: GameCatalog | None = None,
 ) -> PlanCalculationSummary:
     """基于本地导入的快照与培养目标，离线完成多代理人联合核算与副本排期。"""
+    if catalog is not None:
+        snapshot = catalog.enrich_snapshot(snapshot)
     avatar_map = {a.avatar_id: a for a in snapshot.avatars}
     name_to_id = snapshot.name_to_id
     calc_responses = []
