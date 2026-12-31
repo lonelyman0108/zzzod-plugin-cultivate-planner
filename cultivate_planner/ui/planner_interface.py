@@ -1,7 +1,7 @@
 """养成材料规划主设置页（`AppSettingProvider(SettingType.INTERFACE)`）。
 
 交互流程（纯离线、零端口监听、零 Cookie 存储）：
-1. 在浏览器官方养成指南页通过采集器完成「采集快照数据」与「复制快照 JSON」；
+1. 在浏览器官方养成指南页通过采集器依次点击「读取代理人名单」「开始采集材料」「复制快照 JSON」；
 2. 点击本页「从剪贴板导入」或「导入文件 / 粘贴」加载快照；
 3. 在「培养目标」页按需勾选代理人、切换音擎策略或配置个体培养目标，离线自动重算；
 4. 点击「写入计划」同步至 OneDragon「体力计划」与「恶名狩猎」。
@@ -2186,7 +2186,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         cb = QApplication.clipboard()
         raw = cb.text() if cb is not None else ''
         if not raw.strip():
-            self._notify_warning('剪贴板为空，请先在浏览器采集器中完成「采集快照数据」并点击「复制快照 JSON」。')
+            self._notify_warning('剪贴板为空，请先在浏览器采集器中读取名单、确认采集材料后点击「复制快照 JSON」。')
             return
         try:
             snap = CultivateSnapshot.from_json_text(raw)

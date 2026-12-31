@@ -39,7 +39,7 @@ class SnapshotImportDialog(MessageBoxBase):
 
         tip = CaptionLabel(
             '在浏览器打开绝区零官方养成指南页（act.mihoyo.com/zzz/gt/character-builder-h/index.html），\n'
-            '在采集器面板完成「采集快照数据」与「复制快照 JSON」后，粘贴至下方或点击「读取剪贴板」。\n'
+            '在采集器面板依次点击「读取代理人名单」「开始采集材料」「复制快照 JSON」后，粘贴至下方或点击「读取剪贴板」。\n'
             '（纯本地离线解析，不监听端口、不含任何账号 Cookie）',
             self,
         )
@@ -107,7 +107,7 @@ class SnapshotImportDialog(MessageBoxBase):
         cb = QApplication.clipboard()
         text = cb.text() if cb is not None else ''
         if not text.strip():
-            self._set_error('剪贴板当前为空，请先在浏览器采集器中完成「采集快照数据」并点击「复制快照 JSON」。')
+            self._set_error('剪贴板当前为空，请先在浏览器采集器中读取名单、确认采集材料后点击「复制快照 JSON」。')
             return
         self.json_edit.setPlainText(text)
 

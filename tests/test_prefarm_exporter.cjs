@@ -10,6 +10,7 @@ function setup(
   failureConfig = 0,
   {
     storage = new Map(),
+    scriptInfo,
     uid = '12345678',
     region = 'test',
     acquired = false,
@@ -118,10 +119,12 @@ function setup(
       return { ok: true, json: async () => ({ retcode: 0, data }) };
     },
   };
+  const body = element();
   runInNewContext(script, {
+    GM_info: scriptInfo,
     window, location: { hostname: 'act.mihoyo.com' }, AbortController,
     document: {
-      cookie: '', head: element(), body: element(), getElementById() { return null; },
+      cookie: '', head: element(), body, getElementById() { return null; },
       createElement: element, createDocumentFragment: element,
     },
     localStorage: {
@@ -154,6 +157,7 @@ function setup(
     assert.ok(!window.__odLastSnapshotJson);
   }
   async function collect() {
+    if (!requests.length) await readRoster();
     await clickMain();
     const status = get('#od-status-text').textContent;
     assert.ok(window.__odLastSnapshotJson, status);
@@ -162,6 +166,7 @@ function setup(
   }
   return {
     get,
+    panel: body.children.find(child => child.id === 'od-zzz-panel'),
     showLocked,
     showUnlocked,
     toggle,
@@ -176,11 +181,23 @@ function setup(
   };
 }
 
-test('默认单次点击直接串联读取名单并只采集已拥有角色，图鉴保留全部代理人', async () => {
+test('顶栏展示的采集脚本版本与元数据一致', () => {
+  const version = script.match(/@version\s+(\S+)/)[1];
+  assert.ok(setup().panel.innerHTML.includes(`title="采集脚本版本">v${version}</span>`));
+  const managed = setup(0, { scriptInfo: { script: { version: '9.8.7' } } });
+  assert.ok(managed.panel.innerHTML.includes('title="采集脚本版本">v9.8.7</span>'));
+});
+
+test('三步独立操作，读取名单不会请求材料，确认采集后才能复制', async () => {
   const ui = setup();
-  assert.equal(ui.get('#od-collect-label').textContent, '采集快照数据');
-  assert.equal(ui.get('#od-collect-num').textContent, '1');
-  assert.equal(ui.get('#od-copy-num').textContent, '2');
+  assert.equal(ui.get('#od-roster-label').textContent, '读取代理人名单');
+  assert.equal(ui.get('#od-collect-btn').disabled, true);
+  assert.equal(ui.get('#od-collect-num').textContent, '2');
+  assert.equal(ui.get('#od-copy-num').textContent, '3');
+  await ui.clickMain();
+  assert.equal(ui.requests.length, 0);
+  await ui.readRoster();
+  assert.equal(ui.get('#od-collect-btn').disabled, false);
   const { snapshot, calls, counter } = await ui.collect();
   assert.deepEqual(calls.map(payload => payload.avatar_id), [101]);
   assert.equal(snapshot.avatars.length, 4);
@@ -189,13 +206,13 @@ test('默认单次点击直接串联读取名单并只采集已拥有角色，�
   assert.equal(ui.get('#od-extra-tools').hidden, false);
   assert.equal(ui.get('#od-extra-count').textContent, '已选 1 / 1 位');
   assert.equal(ui.get('#od-copy-btn').disabled, false);
-  assert.equal(ui.get('#od-collect-label').textContent, '重新采集数据');
+  assert.equal(ui.get('#od-collect-label').textContent, '材料采集完成');
+  assert.equal(ui.get('#od-collect-btn').disabled, true);
 });
 
 test('手动配置时默认展示已拥有，取消采集只跳过材料，刷新和重新采集均记住选择', async () => {
   const storage = new Map();
   const ui = setup(0, { acquired: true, storage, detailById: { 101: { avatar: { level: 60 } } } });
-  assert.equal(ui.get('#od-roster-label').textContent, '配置采集范围');
   await ui.readRoster();
   const cards = ui.get('#od-zzz-list').children.at(-1).children;
   assert.equal(cards.length, 2);
@@ -210,9 +227,12 @@ test('手动配置时默认展示已拥有，取消采集只跳过材料，刷�
   assert.deepEqual(Object.keys(snapshot.avatar_materials), ['102']);
   assert.equal(snapshot.avatars.length, 4);
   assert.equal(snapshot.avatars.find(av => av.avatar_id === 101).level, 60);
+  await ui.readRoster();
   await ui.collect();
   assert.deepEqual(calls.map(c => c.avatar_id), [102, 102]);
   const refreshed = setup(0, { acquired: true, storage });
+  await refreshed.readRoster();
+  assert.equal(refreshed.get('#od-extra-count').textContent, '已选 1 / 2 位');
   const again = await refreshed.collect();
   assert.deepEqual(again.calls.map(c => c.avatar_id), [102]);
   refreshed.toggle(101, true);
@@ -235,9 +255,11 @@ test('全部取消后不请求材料，仍可单独加选未拥有，换账号�
   assert.equal(ui.get('#od-collect-btn').disabled, true);
   assert.equal(ui.get('#od-copy-btn').disabled, true);
   const next = setup(0, { storage });
+  await next.clickRoster();
+  assert.equal(next.get('#od-collect-btn').disabled, true);
   await next.clickMain();
   assert.equal(next.calls.length, 0);
-  assert.match(next.get('#od-status-text').textContent, /未勾选/);
+  assert.match(next.get('#od-status-text').textContent, /至少勾选/);
   await next.showLocked();
   next.toggle(103, true);
   const onlyExtra = await next.collect();
@@ -271,8 +293,8 @@ test('先读名单后加选未拥有，确认前不查材料，完成后增删�
   await ui.readRoster();
   await ui.showLocked();
   assert.equal(ui.get('#od-extra-tools').hidden, false);
-  assert.equal(ui.get('#od-collect-num').textContent, '1');
-  assert.equal(ui.get('#od-copy-num').textContent, '2');
+  assert.equal(ui.get('#od-collect-num').textContent, '2');
+  assert.equal(ui.get('#od-copy-num').textContent, '3');
   assert.match(ui.requests[0], /avatar_basic_list/);
 
   ui.toggle(102, true);
@@ -339,10 +361,11 @@ test('未拥有按编号倒序，切换方向不影响已拥有的等级排序�
   assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 104]);
 });
 
-test('完成后点击重新读取名单停在待确认范围，点击重新采集数据清空缓存全量重采', async () => {
+test('每次重新读取名单都清空缓存并等待确认，重复点击采集不会自动重读', async () => {
   const ui = setup();
   await ui.collect();
-  assert.equal(ui.get('#od-collect-label').textContent, '重新采集数据');
+  assert.equal(ui.get('#od-collect-label').textContent, '材料采集完成');
+  assert.equal(ui.get('#od-collect-btn').disabled, true);
   assert.equal(ui.get('#od-roster-label').textContent, '重新读取名单');
 
   await ui.readRoster();
@@ -352,8 +375,12 @@ test('完成后点击重新读取名单停在待确认范围，点击重新采�
   await ui.collect();
   assert.equal(ui.calls.length, 2);
 
-  await ui.collect();
+  await ui.clickMain();
+  assert.equal(ui.calls.length, 2);
+  await ui.readRoster();
   assert.equal(ui.requests.filter(url => url.includes('avatar_basic_list')).length, 3);
+  assert.equal(ui.calls.length, 2);
+  await ui.collect();
   assert.equal(ui.calls.length, 3);
 });
 
@@ -377,7 +404,8 @@ test('停止读取后可以重试，连续点击不会越过确认步骤', async
   const pending = ui.clickRoster();
   ui.get('#od-stop-btn').click();
   await pending;
-  assert.equal(ui.get('#od-collect-label').textContent, '采集快照数据');
+  assert.equal(ui.get('#od-roster-label').textContent, '读取代理人名单');
+  assert.equal(ui.get('#od-collect-btn').disabled, true);
   assert.equal(ui.get('#od-copy-btn').disabled, true);
   await Promise.all([ui.readRoster(), ui.clickMain()]);
   assert.equal(ui.calls.length, 0);
@@ -542,7 +570,7 @@ test('已拥有角色零额外请求提取官网 plan.item.skill 与 skill_upgra
     },
   });
 
-  // 1) 默认直采：仅已拥有角色，batch_avatar_detail_v2 仍只有 1 次（0 额外请求）
+  // 1) 默认勾选仅已拥有角色，batch_avatar_detail_v2 仍只有 1 次（0 额外请求）
   const first = await ui.collect();
   assert.deepEqual(ui.detailCalls, [[101]]);
   const av101 = first.snapshot.avatars.find(a => a.avatar_id === 101);

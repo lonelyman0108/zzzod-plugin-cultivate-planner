@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         绝区零 OneDragon 养成材料快照采集器
 // @namespace    https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
-// @version      0.5.6
+// @version      0.5.7
 // @description  在绝区零官方养成指南页同步代理人练度、官网推荐技能和音擎。手动勾选需要采集材料的代理人，按账号和区服记住选择，支持增量补采并导出 OneDragon 养成快照。
 // @author       lonelyman0108
 // @license      MIT
@@ -20,6 +20,7 @@
   'use strict';
 
   const SCHEMA_VERSION = 'cultivate_snapshot_v1';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '0.5.7';
   const PAGE_WIN = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const IS_GLOBAL = location.hostname.includes('hoyolab.com');
   const API_HOST_LIST = IS_GLOBAL ? 'sg-act-public-api.hoyolab.com' : 'act-api-takumi.mihoyo.com';
@@ -676,7 +677,7 @@
         right: 16px;
         bottom: 72px;
         width: min(860px, calc(100vw - 32px));
-        height: min(600px, calc(100vh - 96px));
+        height: min(620px, calc(100vh - 96px));
         z-index: 99999;
         color-scheme: dark;
         background: #10141e;
@@ -728,6 +729,12 @@
         font-weight: 700;
         color: #f6f8fd;
         letter-spacing: 0.01em;
+        white-space: nowrap;
+      }
+      .od-version {
+        color: #f4cc58;
+        font-size: 12px;
+        font-weight: 600;
         white-space: nowrap;
       }
       .od-role-pill {
@@ -972,7 +979,7 @@
         transition: width 0.2s ease;
       }
 
-      /* ─── 顺序接力主操作按钮区（按钮 1 与按钮 2 同等重要等级） ─── */
+      /* ─── 读取名单、确认采集、复制快照 ─── */
       .od-action-stack {
         flex-shrink: 0;
         display: flex;
@@ -1668,6 +1675,7 @@
         <span class="od-brand-icon">${ICONS.logo}</span>
         <div class="od-title-wrap">
           <span class="od-title">OneDragon 养成快照采集器</span>
+          <span class="od-version" title="采集脚本版本">v${escapeHtml(SCRIPT_VERSION)}</span>
           <span class="od-role-pill" id="od-role-pill">未读取账号</span>
         </div>
         <button class="od-btn od-btn-ghost" type="button" id="od-close-btn">${ICONS.close}<span>收起</span></button>
@@ -1730,13 +1738,22 @@
           </div>
 
           <div class="od-action-stack">
-            <button class="od-relay-btn is-primary" type="button" id="od-collect-btn">
-              <span class="od-relay-num" id="od-collect-num">1</span>
+            <button class="od-relay-btn is-primary" type="button" id="od-roster-btn">
+              <span class="od-relay-num">1</span>
               <span class="od-relay-text">
-                <span class="od-relay-main" id="od-collect-label">采集快照数据</span>
-                <span class="od-relay-sub" id="od-collect-sub">读取练度，按已保存的选择采集</span>
+                <span class="od-relay-main" id="od-roster-label">读取代理人名单</span>
+                <span class="od-relay-sub">读取练度后暂停，等待确认范围</span>
               </span>
-              <span class="od-relay-icon" id="od-collect-icon">${ICONS.collect}</span>
+              <span class="od-relay-icon">${ICONS.database}</span>
+            </button>
+
+            <button class="od-relay-btn" type="button" id="od-collect-btn" disabled>
+              <span class="od-relay-num" id="od-collect-num">2</span>
+              <span class="od-relay-text">
+                <span class="od-relay-main" id="od-collect-label">开始采集材料</span>
+                <span class="od-relay-sub" id="od-collect-sub">请先读取名单并勾选代理人</span>
+              </span>
+              <span class="od-relay-icon">${ICONS.collect}</span>
             </button>
 
             <button class="od-relay-btn is-danger" type="button" id="od-stop-btn" style="display:none;">
@@ -1747,15 +1764,11 @@
               </span>
             </button>
 
-            <button class="od-btn od-btn-aux-full" type="button" id="od-roster-btn">
-              ${ICONS.database}<span id="od-roster-label">配置采集范围</span>
-            </button>
-
             <button class="od-relay-btn" type="button" id="od-copy-btn" disabled>
-              <span class="od-relay-num" id="od-copy-num">2</span>
+              <span class="od-relay-num" id="od-copy-num">3</span>
               <span class="od-relay-text">
                 <span class="od-relay-main" id="od-copy-label">复制快照 JSON</span>
-                <span class="od-relay-sub" id="od-copy-sub">完成步骤 1 采集后启用</span>
+                <span class="od-relay-sub" id="od-copy-sub">完成步骤 2 采集后启用</span>
               </span>
               <span class="od-relay-icon" id="od-copy-icon">${ICONS.copy}</span>
             </button>
@@ -1807,7 +1820,7 @@
             <div class="od-empty-state">
               <span class="od-empty-icon">${ICONS.database}</span>
               <div class="od-empty-title">尚未采集代理人数据</div>
-              <div class="od-empty-sub">点击「配置采集范围」勾选代理人，或直接按上次选择采集。首次默认勾选所有已拥有代理人。</div>
+              <div class="od-empty-sub">点击「读取代理人名单」后可调整勾选。仅在点击「开始采集材料」后查询材料与库存。</div>
             </div>
           </div>
         </main>
@@ -1846,7 +1859,6 @@
     const collectNumEl = panel.querySelector('#od-collect-num');
     const collectLabelEl = panel.querySelector('#od-collect-label');
     const collectSubEl = panel.querySelector('#od-collect-sub');
-    const collectIconEl = panel.querySelector('#od-collect-icon');
     const stopBtn = panel.querySelector('#od-stop-btn');
     const stopSubEl = panel.querySelector('#od-stop-sub');
     const rosterBtn = panel.querySelector('#od-roster-btn');
@@ -2093,50 +2105,37 @@
       } else {
         stopBtn.style.display = 'none';
         collectBtn.style.display = 'flex';
-        rosterBtn.style.display = 'inline-flex';
+        rosterBtn.style.display = 'flex';
         rosterBtn.disabled = false;
-        collectBtn.disabled = false;
-        collectBtn.classList.remove('is-primary', 'is-done');
-        if (hasSnapshot) {
-          collectBtn.classList.add('is-done');
-          collectNumEl.innerHTML = ICONS.stepCheck;
-          collectLabelEl.textContent = '重新采集数据';
-          const estSec = state.probeCount > 0 ? Math.max(1, Math.round(state.probeCount * 1.15)) : 0;
-          collectSubEl.textContent = estSec > 0
-            ? `覆盖采集 ${state.probeCount} 位 · 约 ${estSec} 秒`
-            : '重新同步账号练度与背包库存';
-          collectIconEl.innerHTML = ICONS.refresh;
-          rosterLabelEl.textContent = '重新读取名单';
-        } else if (state.rosterQuery) {
+        rosterBtn.classList.toggle('is-primary', !state.rosterQuery);
+        rosterBtn.classList.toggle('is-done', Boolean(state.rosterQuery));
+        rosterLabelEl.textContent = state.rosterQuery ? '重新读取名单' : '读取代理人名单';
+
+        collectBtn.disabled = !state.rosterQuery || !state.probeCount || hasSnapshot;
+        collectBtn.classList.toggle('is-primary', !collectBtn.disabled);
+        collectBtn.classList.toggle('is-done', hasSnapshot);
+        collectNumEl.textContent = '2';
+        collectLabelEl.textContent = '开始采集材料';
+        if (!state.rosterQuery) {
+          collectSubEl.textContent = '请先读取名单并勾选代理人';
+        } else if (hasSnapshot) {
+          collectLabelEl.textContent = state.lastMeta.partial ? '部分采集完成' : '材料采集完成';
+          collectSubEl.textContent = '调整勾选可补采或更新快照';
+        } else if (!state.probeCount) {
+          collectSubEl.textContent = '请先勾选需要采集的代理人';
+        } else {
           const pendingCount = getPendingTargets().length;
-          const reusedCount = Math.max(0, state.probeCount - pendingCount);
-          collectBtn.classList.add('is-primary');
-          collectBtn.disabled = !state.probeCount;
-          collectNumEl.textContent = '1';
-          if (!state.probeCount) {
-            collectLabelEl.textContent = '开始采集材料';
-            collectSubEl.textContent = '请先勾选需要采集的代理人';
-          } else if (pendingCount === 0 && hasCachedInventory()) {
+          const reusedCount = state.probeCount - pendingCount;
+          const estSec = Math.max(1, Math.round(pendingCount * 1.15));
+          if (pendingCount === 0 && hasCachedInventory()) {
             collectLabelEl.textContent = '更新快照数据';
             collectSubEl.textContent = `复用已采 ${state.probeCount} 位，无需重新请求`;
           } else if (reusedCount > 0) {
-            const estSec = Math.max(1, Math.round(pendingCount * 1.15));
             collectLabelEl.textContent = '补采新增材料';
             collectSubEl.textContent = `补采 ${pendingCount} 位 · 复用 ${reusedCount} 位 · 约 ${estSec} 秒`;
           } else {
-            const estSec = Math.max(1, Math.round(state.probeCount * 1.15));
-            collectLabelEl.textContent = '开始采集材料';
             collectSubEl.textContent = `共 ${state.probeCount} 位 · 约 ${estSec} 秒`;
           }
-          collectIconEl.innerHTML = ICONS.collect;
-          rosterLabelEl.textContent = '重新读取名单';
-        } else {
-          collectBtn.classList.add('is-primary');
-          collectNumEl.textContent = '1';
-          collectLabelEl.textContent = '采集快照数据';
-          collectSubEl.textContent = '读取练度，按已保存的选择采集';
-          collectIconEl.innerHTML = ICONS.collect;
-          rosterLabelEl.textContent = '配置采集范围';
         }
       }
 
@@ -2151,16 +2150,16 @@
           copyIconEl.innerHTML = ICONS.copy;
         } else {
           copyBtn.classList.add('is-primary');
-          copyNumEl.textContent = '2';
+          copyNumEl.textContent = '3';
           copyLabelEl.textContent = '复制快照 JSON';
           copySubEl.textContent = `已就绪 ${state.lastMeta ? state.lastMeta.kb : ''} KB · 点击复制`;
           copyIconEl.innerHTML = ICONS.copy;
         }
       } else {
         copyBtn.disabled = true;
-        copyNumEl.textContent = '2';
+        copyNumEl.textContent = '3';
         copyLabelEl.textContent = '复制快照 JSON';
-        copySubEl.textContent = state.running ? '等待步骤 1 采集完成后启用' : '完成步骤 1 采集后启用';
+        copySubEl.textContent = '完成步骤 2 采集后启用';
         copyIconEl.innerHTML = ICONS.copy;
       }
 
@@ -2302,7 +2301,7 @@
           <div class="od-empty-state">
             <span class="od-empty-icon">${ICONS.database}</span>
             <div class="od-empty-title">${state.running ? '正在读取代理人名单…' : '尚未采集代理人数据'}</div>
-            <div class="od-empty-sub">点击「配置采集范围」勾选代理人，或直接按上次选择采集。首次默认勾选所有已拥有代理人。</div>
+            <div class="od-empty-sub">点击「读取代理人名单」后可调整勾选。仅在点击「开始采集材料」后查询材料与库存。</div>
           </div>
         `;
         return;
@@ -2501,29 +2500,16 @@
       setStatus('正在停止采集，等待当前请求完成后汇总已采集结果...', 'working');
     });
 
-    async function runWorkflow(mode = 'auto') {
+    async function runWorkflow(mode) {
       if (state.running) return;
-      const shouldCollectOnly = mode === 'collect' || (mode === 'auto' && Boolean(state.rosterQuery && !state.lastJson));
-      const shouldReadOnly = mode === 'roster';
+      // 步骤 1 只读名单。即使已恢复上次选择，也必须由用户单独发起步骤 2。
+      if (mode === 'collect' && (!state.rosterQuery || !state.probeCount || state.lastJson)) return;
       state.running = true;
       state.abortRequested = false;
-      resetSnapshot({ clearCache: !shouldCollectOnly });
+      resetSnapshot({ clearCache: mode === 'roster' });
       try {
-        if (shouldCollectOnly) {
-          await collectMaterials();
-        } else if (shouldReadOnly) {
-          await readRoster({ confirmSelection: true });
-        } else {
-          await readRoster({ confirmSelection: false });
-          if (!state.abortRequested && state.rosterQuery) {
-            if (state.probeCount === 0) {
-              setStatus('当前未勾选任何代理人。请在右侧选择需要采集材料的代理人。');
-            } else {
-              renderAvatarList();
-              await collectMaterials();
-            }
-          }
-        }
+        if (mode === 'roster') await readRoster();
+        else if (mode === 'collect') await collectMaterials();
       } catch (err) {
         const reading = state.stage1State === 'active';
         if (reading) {
@@ -2542,14 +2528,14 @@
       }
     }
 
-    collectBtn.addEventListener('click', () => runWorkflow('auto'));
+    collectBtn.addEventListener('click', () => runWorkflow('collect'));
     rosterBtn.addEventListener('click', () => {
       if (state.running) return;
       state.filterMode = 'unlocked';
       return runWorkflow('roster');
     });
 
-    async function readRoster({ confirmSelection = true } = {}) {
+    async function readRoster() {
       state.rosterQuery = '';
       state.avatars = [];
       state.weapons = [];
@@ -2562,7 +2548,7 @@
       state.stage1State = 'active';
       state.stage1Detail = '正在识别账号并读取代理人列表...';
       state.stage2State = 'pending';
-      state.stage2Detail = confirmSelection ? '确认采集范围后开始' : '读取完成后自动衔接执行';
+      state.stage2Detail = '确认采集范围后开始';
       state.progressPct = 4;
       state.progressText = '阶段 1/2';
       syncRelayButtons();
@@ -2686,11 +2672,9 @@
         state.stage1State = 'done';
         state.stage1Detail = `已拥有 ${unlockedIds.length} 位 · 未拥有 ${locked.length} 位`;
         prepareSelection();
-        if (confirmSelection) {
-          const hint = state.excludedIds.size ? `已跳过 ${state.excludedIds.size} 位。` : '';
-          const next = state.probeCount ? '确认后点击「开始采集材料」。' : '请至少勾选一位代理人。';
-          setStatus(`${hint}只查询勾选角色的材料，所有已拥有角色仍会同步练度。${next}`);
-        }
+        const hint = state.excludedIds.size ? `已跳过 ${state.excludedIds.size} 位。` : '';
+        const next = state.probeCount ? '确认后点击「开始采集材料」。' : '请至少勾选一位代理人。';
+        setStatus(`${hint}名单已读取，请核对右侧勾选范围。${next}`);
       } finally {
         if (!state.rosterQuery) rolePill.textContent = '未读取账号';
         if (state.abortRequested) {
@@ -2712,7 +2696,7 @@
         const role = await resolveRole();
         const q = roleQuery(role);
         if (q !== state.rosterQuery) {
-          await readRoster({ confirmSelection: true });
+          await readRoster();
           if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
           return;
         }
@@ -2742,7 +2726,7 @@
         for (let i = 0; i < pendingExtraDetails.length && !state.abortRequested; i += 10) {
           const roleBefore = await resolveRole();
           if (roleQuery(roleBefore) !== state.rosterQuery) {
-            await readRoster({ confirmSelection: true });
+            await readRoster();
             if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
             return;
           }
@@ -2767,7 +2751,7 @@
           }
           const roleAfter = await resolveRole();
           if (roleQuery(roleAfter) !== state.rosterQuery) {
-            await readRoster({ confirmSelection: true });
+            await readRoster();
             if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
             return;
           }
@@ -3003,7 +2987,7 @@
             ? ' · 复用缓存'
             : (reusedCount > 0 ? ` · 补采 ${pendingTargets.length} / 复用 ${reusedCount}` : '');
           setStatus(
-            `采集完成（${kb} KB${reusedHint}）：${state.avatars.length} 位代理人、${Object.keys(inventory).length} 项库存、${completedTargets.length} 位核心映射。请点击步骤 2 复制快照。`,
+            `采集完成（${kb} KB${reusedHint}）：${state.avatars.length} 位代理人、${Object.keys(inventory).length} 项库存、${completedTargets.length} 位核心映射。请点击步骤 3 复制快照。`,
             'success'
           );
         }

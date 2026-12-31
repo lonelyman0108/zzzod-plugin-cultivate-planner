@@ -170,7 +170,7 @@ class CultivateSnapshot:
     def from_json_text(cls, raw_text: str) -> CultivateSnapshot:
         text = (raw_text or '').strip()
         if not text:
-            raise SnapshotParseError('粘贴内容为空，请先在官方养成指南页通过浏览器采集器完成「采集快照数据」并点击「复制快照 JSON」。')
+            raise SnapshotParseError('粘贴内容为空，请先在官方养成指南页通过浏览器采集器读取名单、确认采集材料后点击「复制快照 JSON」。')
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:

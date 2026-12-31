@@ -1,6 +1,6 @@
 # zzzod-plugin-cultivate-planner 全生命周期项目计划
 
-> 项目目标：为 `ZenlessZoneZero-OneDragon` 开发第三方插件 **养成材料规划（`cultivate_planner`）** 与配套浏览器脚本猫采集器。用户在真实浏览器打开绝区零官方养成指南页一键采集当前代理人练度、音擎与真实背包库存 JSON 并复制，粘贴至 OneDragon 插件后**纯离线自由调整多角色目标等级与策略**，自动计算净缺口与副本刷取次数并一键无损写入一条龙「体力计划」与「恶名狩猎计划」（无端口监听、不保存任何账号 Cookie）。
+> 项目目标：为 `ZenlessZoneZero-OneDragon` 开发第三方插件 **养成材料规划（`cultivate_planner`）** 与配套浏览器脚本猫采集器。用户在浏览器打开绝区零官方养成指南页，读取练度与音擎、确认材料采集范围并复制快照 JSON，粘贴至 OneDragon 插件后**纯离线自由调整多角色目标等级与策略**，自动计算净缺口与副本刷取次数并一键无损写入一条龙「体力计划」与「恶名狩猎计划」（无端口监听、不保存任何账号 Cookie）。
 
 - **工作目录**：`zzzod-plugin-cultivate-planner/`（仓库根目录）
 - **插件 ID (`APP_ID`)**：`cultivate_planner`
@@ -90,7 +90,7 @@
   - 材料页默认开启「仅显示有缺口材料」+ 分类筛选 + 数值右对齐与缺口高亮；完成 `--demo` 与 `--live` 无头渲染截图自检（修复表格重绘残留控件与 PySide6 对齐弃用告警）
 - [x] 双端体验深度重构与专业化验收（脚本 v0.4.0 + 插件 UI v2.1）：
   - **浏览器采集脚本 v0.4.0（方案 C 宽版左右双栏浮窗）**（`userscript/zzz-onedragon-cultivate-exporter.user.js`）：
-    - 左栏 276px 控制区（2×2 账号摘要卡 + 垂直两阶段进度追踪器 + 顺序接力双主按钮「1 采集快照数据」→「2 复制快照 JSON」+ 「下载 JSON 文件」与语义状态区），右栏全高独立滚动预览区（支持筛选/搜索/排序与实时 `采集中`/`已采` 卡片状态），窄屏自动回退上下结构；
+    - 左栏 276px 控制区（2×2 账号摘要卡 + 垂直两阶段进度追踪器 + 三个独立按钮「1 读取代理人名单」→「2 开始采集材料」→「3 复制快照 JSON」+ 「下载 JSON 文件」与语义状态区），右栏全高独立滚动预览区（支持筛选/搜索/排序与实时 `采集中`/`已采` 卡片状态），窄屏自动回退上下结构；
     - 修复 `exported_at` 与下载文件名时区偏差，改为 `formatLocalIsoTimestamp()` 输出本地时区 ISO 8601；全量采用内联 SVG 图标（零 Emoji）。
   - **插件双主题样式系统、实机细节修复与交互升级**（`cultivate_planner/ui/styles.py` / `planner_interface.py` / `target_edit_dialog.py` / `snapshot_import_dialog.py` / `models.py` / `calculator.py`）：
     - 顶部卡片重塑为标题状态徽章（`format_sync_timestamp()` 自动将 UTC `Z` 及带偏移时间转为本机时区显示）+ 独立关键库存信息条 + 4 张语义色条 KPI 卡 + 琥珀提示横幅，InfoBar 移至右下角防遮挡，全面适配浅色与深色双主题；
