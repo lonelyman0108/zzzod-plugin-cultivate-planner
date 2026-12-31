@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from .material_map import normalize_material_name
 from .models import (
+    CORE_SKILL_LABELS,
     NORMAL_SKILL_TYPES,
     PHASE_AVATAR_KEY,
     PHASE_SKILL_KEY,
@@ -260,6 +261,101 @@ def get_agent_base_skills(
             raw, st, detail.rank, strip_mindscape_bonus=strip_mindscape_bonus
         )
     return out
+
+
+_RECOMMENDED_SKILL_TYPES = frozenset({*NORMAL_SKILL_TYPES, SkillType.CORE.value})
+
+
+def _parse_strict_int(raw: object) -> int | None:
+    """严格解析整数（拒绝 bool、float、容器等隐式强转）。"""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s and (s.isdigit() or (len(s) > 1 and s[0] in '+-' and s[1:].isdigit())):
+            return int(s)
+    return None
+
+
+def normalize_recommended_skills(raw: object) -> dict[int, int]:
+    """清洗并规整官网方案推荐技能等级映射（普通技 1..12，核心技 1..7）。
+
+    支持 dict（`{"0": 11, ...}`）或官方原始 list（`[{"skill_type": 0, "level": 11}, ...]`）。
+    重复 `skill_type` 取最大有效等级，拒绝布尔/对象等非法类型；
+    若包含有效推荐项但未显式指定核心技，则自动补齐核心技 F（7），与官方计算器规则一致。
+    """
+    parsed: dict[int, int] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            st = _parse_strict_int(k)
+            lv = _parse_strict_int(v)
+            if st is None or lv is None or st not in _RECOMMENDED_SKILL_TYPES or lv <= 0:
+                continue
+            cap = 7 if st == SkillType.CORE.value else 12
+            clamped = max(1, min(cap, lv))
+            parsed[st] = max(parsed.get(st, 0), clamped)
+    elif isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict) or 'skill_type' not in entry or 'level' not in entry:
+                continue
+            st = _parse_strict_int(entry['skill_type'])
+            lv = _parse_strict_int(entry['level'])
+            if st is None or lv is None or st not in _RECOMMENDED_SKILL_TYPES or lv <= 0:
+                continue
+            cap = 7 if st == SkillType.CORE.value else 12
+            clamped = max(1, min(cap, lv))
+            parsed[st] = max(parsed.get(st, 0), clamped)
+
+    if not parsed:
+        return {}
+    if SkillType.CORE.value not in parsed:
+        parsed[SkillType.CORE.value] = 7
+    return parsed
+
+
+def resolve_recommended_target_skills(
+    detail: AvatarDetail,
+    *,
+    strip_mindscape_bonus: bool = True,
+) -> dict[int, int] | None:
+    """将代理人的官网推荐技能等级转换为完整 6 项目标技能，并保证不低于当前基础等级。
+
+    若快照不含该代理人的推荐技能数据，返回 None。
+    """
+    rec = normalize_recommended_skills(detail.recommended_skills)
+    if not rec:
+        return None
+    cur_base = get_agent_base_skills(detail, strip_mindscape_bonus=strip_mindscape_bonus)
+    target_skills: dict[int, int] = {}
+    for st in NORMAL_SKILL_TYPES:
+        rec_lv = rec.get(st, 1)
+        target_skills[st] = max(cur_base.get(st, 1), rec_lv)
+    cur_core = (
+        max(1, min(7, int(detail.skills.get(SkillType.CORE.value, 1))))
+        if detail.unlocked
+        else 1
+    )
+    target_skills[SkillType.CORE.value] = max(cur_core, rec.get(SkillType.CORE.value, 7))
+    return target_skills
+
+
+def format_recommended_skills_summary(detail: AvatarDetail) -> str:
+    """格式化单行官网推荐技能摘要（例：`核心 F · 普9 / 闪7 / 支11 / 特12 / 连11`）。"""
+    rec = normalize_recommended_skills(detail.recommended_skills)
+    if not rec:
+        return ''
+    core_label = CORE_SKILL_LABELS.get(rec.get(SkillType.CORE.value, 7), 'F')
+    short_names = (
+        (SkillType.BASIC.value, '普'),
+        (SkillType.DODGE.value, '闪'),
+        (SkillType.ASSIST.value, '支'),
+        (SkillType.SPECIAL.value, '特'),
+        (SkillType.CHAIN.value, '连'),
+    )
+    parts = [f'{short}{rec.get(st, 1)}' for st, short in short_names]
+    return f'核心 {core_label} · ' + ' / '.join(parts)
 
 
 def _match_weapon_level_promotes(

@@ -18,8 +18,11 @@ from cultivate_planner.core.offline_cost import (
     AvatarBossMaterials,
     adjust_mindscape_skill_level,
     compute_avatar_consume_offline,
+    format_recommended_skills_summary,
     is_target_fulfilled,
+    normalize_recommended_skills,
     resolve_effective_weapon,
+    resolve_recommended_target_skills,
 )
 from cultivate_planner.core.snapshot import CultivateSnapshot, plan_from_snapshot
 
@@ -772,3 +775,95 @@ def test_phase_missing_core_mapping_then_fixed() -> None:
     ]
     assert len(expert_stocked) == 1 and expert_stocked[0].plan_times == 10
     assert stocked.agent_stages[1].total_stamina == 4420
+
+
+def test_recommended_skills_roundtrip_normalization_and_non_downgrade() -> None:
+    """官网推荐技能等级的清洗、序列化往返、不倒扣已有练度及低消耗验证。"""
+    # 1) 清洗 dict / list、重复 skill_type 取最大值、拒绝 bool/float/容器、缺核心技自动补 F(7)
+    assert normalize_recommended_skills([
+        {'skill_type': 1, 'level': 15},
+        {'skill_type': 1, 'level': 2},
+        {'skill_type': 3, 'level': '11'},
+        {'skill_type': 0, 'level': 0},
+        {'skill_type': True, 'level': 11},
+        {'skill_type': 2, 'level': True},
+        {'skill_type': 6, 'level': 9.5},
+        {'skill_type': 99, 'level': 12},
+    ]) == {1: 12, 3: 11, 5: 7}
+    assert normalize_recommended_skills({'0': True, True: 9, '1': 10}) == {1: 10, 5: 7}
+    assert normalize_recommended_skills({}) == {}
+
+    snap = CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'avatars': [
+                {
+                    # 3 影画角色：原始技能 13/9/9/9/9 -> 剥离 +2 后基础 11/7/7/7/7
+                    # 推荐普攻 9 低于当前基础 11 -> 必须保留 11，不能倒扣！
+                    'avatar_id': 1031,
+                    'name': '妮可',
+                    'rarity': 'A',
+                    'element_type': 205,
+                    'profession': 4,
+                    'unlocked': True,
+                    'level': 60,
+                    'promotes': 6,
+                    'rank': 3,
+                    'skills': {0: 13, 1: 9, 2: 9, 3: 9, 6: 9, 5: 5},
+                    'recommended_skills': {'0': 9, '1': 11, '3': 11, '6': 9, '5': 7},
+                    'recommended_plan_name': '官方支援方案',
+                },
+                {
+                    'avatar_id': 1021,
+                    'name': '猫又',
+                    'rarity': 'S',
+                    'element_type': 200,
+                    'profession': 1,
+                    'unlocked': True,
+                    'level': 60,
+                    'promotes': 6,
+                    'rank': 0,
+                    'skills': {0: 1, 1: 1, 2: 1, 3: 1, 6: 1, 5: 1},
+                },
+            ],
+            'avatar_materials': {
+                '1031': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '浊纹晶质'},
+            },
+        }
+    )
+
+    # 2) 快照往返保留推荐字段，且无推荐字段的角色不污染输出
+    dumped = snap.to_dict()
+    assert 'recommended_skills' in dumped['avatars'][0]
+    assert dumped['avatars'][0]['recommended_plan_name'] == '官方支援方案'
+    assert 'recommended_skills' not in dumped['avatars'][1]
+    snap2 = CultivateSnapshot.from_dict(dumped)
+    assert snap2.recommended_avatar_ids == {1031}
+
+    av_nicole = snap2.avatars[0]
+    av_cat = snap2.avatars[1]
+    assert resolve_recommended_target_skills(av_cat) is None
+
+    rec_target = resolve_recommended_target_skills(av_nicole, strip_mindscape_bonus=True)
+    assert rec_target == {
+        0: 11,  # max(cur_base=11, rec=9)
+        2: 7,   # 未推荐项默认 1 -> max(cur_base=7, 1)
+        6: 9,   # max(cur_base=7, rec=9)
+        1: 11,  # max(cur_base=7, rec=11)
+        3: 11,  # max(cur_base=7, rec=11)
+        5: 7,   # 核心 F
+    }
+    assert format_recommended_skills_summary(av_nicole) == '核心 F · 普9 / 闪1 / 支9 / 特11 / 连11'
+
+    # 3) 按官网推荐目标核算比统一全技能 11 明显节省体力与芯片
+    t_uniform = CultivateTarget(avatar_id=1031, avatar_name='妮可', target_level=60, include_weapon=False)
+    t_official = CultivateTarget(
+        avatar_id=1031,
+        avatar_name='妮可',
+        target_level=60,
+        target_skills=rec_target,
+        include_weapon=False,
+    )
+    sum_uniform = plan_from_snapshot(snap2, [t_uniform], options=PlannerOptions())
+    sum_official = plan_from_snapshot(snap2, [t_official], options=PlannerOptions())
+    assert sum_official.total_stamina < sum_uniform.total_stamina

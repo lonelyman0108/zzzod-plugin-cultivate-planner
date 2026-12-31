@@ -99,6 +99,8 @@ def build_demo_snapshot() -> CultivateSnapshot:
                     'promotes': 5,
                     'rank': 0,
                     'skills': {0: 9, 1: 9, 2: 7, 3: 9, 6: 7, 5: 5},
+                    'recommended_skills': {0: 12, 1: 11, 2: 7, 3: 12, 6: 7, 5: 7},
+                    'recommended_plan_name': '官方推荐方案',
                     'signature_weapon_id': 14109,
                     'equipped_weapon': {
                         'weapon_id': 14109,
@@ -119,6 +121,8 @@ def build_demo_snapshot() -> CultivateSnapshot:
                     'promotes': 5,
                     'rank': 0,
                     'skills': {0: 7, 1: 7, 2: 5, 3: 7, 6: 5, 5: 4},
+                    'recommended_skills': {0: 11, 1: 12, 2: 7, 3: 12, 6: 9, 5: 7},
+                    'recommended_plan_name': '官方推荐方案',
                     'signature_weapon_id': 14137,
                     # 未装备专武，但仓库中已持有 Lv.20 专武！
                     'equipped_weapon': None,
@@ -134,6 +138,8 @@ def build_demo_snapshot() -> CultivateSnapshot:
                     'promotes': 6,
                     'rank': 0,
                     'skills': {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 7},
+                    'recommended_skills': {0: 11, 1: 11, 2: 9, 3: 11, 6: 7, 5: 7},
+                    'recommended_plan_name': '官方推荐方案',
                     'signature_weapon_id': 14102,
                     # 装备了非专武且未持有专武
                     'equipped_weapon': {

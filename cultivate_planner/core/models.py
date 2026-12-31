@@ -82,6 +82,13 @@ class WeaponPlanPolicy(str, Enum):
     EQUIPPED_ONLY = 'equipped_only'                  # 始终跟随代理人当前装备音擎
 
 
+class DefaultTargetPreset(str, Enum):
+    """新同步代理人的默认培养目标来源（仅作用于首次出现的新角色，不覆盖已有自定义目标）。"""
+
+    FIXED_11 = 'fixed_11'                        # 固定模板（60级 / 核心F / 技能11）
+    OFFICIAL_RECOMMENDED = 'official_recommended'  # 优先采用官网方案推荐技能等级（无数据时回退固定模板）
+
+
 class PlanScheduleMode(str, Enum):
     """多代理人培养排程策略。"""
 
@@ -255,6 +262,8 @@ class AvatarDetail:
     promotes: int = 1
     rank: int = 0  # 影画 0~6
     skills: dict[int, int] = field(default_factory=dict)  # skill_type -> raw level
+    recommended_skills: dict[int, int] = field(default_factory=dict)  # 官方/当前方案推荐的基础技能目标
+    recommended_plan_name: str = ''
     equipped_weapon: WeaponInfo | None = None
     signature_weapon_id: int = 0
     icon: str = ''

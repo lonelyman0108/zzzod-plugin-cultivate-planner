@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         绝区零 OneDragon 养成材料快照采集器
 // @namespace    https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
-// @version      0.5.0
-// @description  在绝区零官方养成指南页采集已拥有代理人练度、音擎和背包库存，支持按需加选未拥有及预告代理人并增量补采核心材料，生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
+// @version      0.5.1
+// @description  在绝区零官方养成指南页采集已拥有代理人练度、官网推荐技能目标、音擎和背包库存，支持按需加选未拥有及预告代理人并增量补采核心材料，生成 cultivate_snapshot_v1 JSON 供 OneDragon「养成材料规划」插件导入（纯本地复制，无端口监听、不导出 Cookie）。
 // @author       lonelyman0108
 // @license      MIT
 // @homepageURL  https://github.com/lonelyman0108/zzzod-plugin-cultivate-planner
@@ -431,6 +431,63 @@
     return roleInfo;
   }
 
+  const VALID_SKILL_TYPES = new Set([0, 1, 2, 3, 5, 6]);
+
+  function parseStrictInt(raw) {
+    if (typeof raw === 'number') return Number.isInteger(raw) ? raw : NaN;
+    if (typeof raw === 'string' && /^\s*-?\d+\s*$/.test(raw)) return Number.parseInt(raw, 10);
+    return NaN;
+  }
+
+  function extractRecommendedPlan(detail) {
+    if (!detail || typeof detail !== 'object') {
+      return { recommended_skills: {}, recommended_plan_name: '' };
+    }
+    const plan = detail.plan && typeof detail.plan === 'object' ? detail.plan : null;
+    const planSkills = plan && plan.item && Array.isArray(plan.item.skill) ? plan.item.skill : [];
+    const fromPlan = {};
+    for (const sk of planSkills) {
+      if (!sk || typeof sk !== 'object') continue;
+      const st = parseStrictInt(sk.skill_type);
+      const lv = parseStrictInt(sk.level);
+      if (!VALID_SKILL_TYPES.has(st) || !Number.isInteger(lv) || lv <= 0) continue;
+      const cap = st === 5 ? 7 : 12;
+      const clamped = Math.max(1, Math.min(cap, lv));
+      fromPlan[st] = Math.max(fromPlan[st] || 0, clamped);
+    }
+    if (Object.keys(fromPlan).length > 0) {
+      if (fromPlan[5] === undefined) fromPlan[5] = 7;
+      return {
+        recommended_skills: fromPlan,
+        recommended_plan_name: String((plan && plan.name) || '').trim() || '官网养成方案',
+      };
+    }
+
+    const upgrade = detail.avatar && detail.avatar.skill_upgrade;
+    if (upgrade && typeof upgrade === 'object') {
+      const fromUpgrade = {};
+      const applyTier = (list, level) => {
+        if (!Array.isArray(list)) return;
+        for (const rawSt of list) {
+          const st = parseStrictInt(rawSt);
+          if (!VALID_SKILL_TYPES.has(st) || st === 5) continue;
+          fromUpgrade[st] = Math.max(fromUpgrade[st] || 0, level);
+        }
+      };
+      applyTier(upgrade.third, 7);
+      applyTier(upgrade.second, 9);
+      applyTier(upgrade.first, 12);
+      if (Object.keys(fromUpgrade).length > 0) {
+        fromUpgrade[5] = 7;
+        return {
+          recommended_skills: fromUpgrade,
+          recommended_plan_name: '官方推荐加点',
+        };
+      }
+    }
+    return { recommended_skills: {}, recommended_plan_name: '' };
+  }
+
   function avatarSummary(entry, detail) {
     const base = entry.avatar;
     const avatar = detail?.avatar || base;
@@ -528,6 +585,7 @@
       inventoryByName: {},
       avatarMaterials: {},
       completeIds: new Set(),
+      extraDetailFetchedIds: new Set(),
     };
   }
 
@@ -2557,9 +2615,16 @@
             }
           }
           const wp = det && det.weapon;
+          const rec = extractRecommendedPlan(det);
           avatars.push({
             ...avatarSummary(entry, det),
             skills,
+            ...(Object.keys(rec.recommended_skills).length > 0
+              ? {
+                  recommended_skills: rec.recommended_skills,
+                  recommended_plan_name: rec.recommended_plan_name,
+                }
+              : {}),
             equipped_weapon: wp && wp.id
               ? {
                   weapon_id: Number(wp.id),
@@ -2655,6 +2720,63 @@
 
         const pendingTargets = targets.filter((av) => !cache.completeIds.has(av.avatar_id));
         const reusedCount = targets.length - pendingTargets.length;
+
+        // 为新勾选的未拥有/预告角色按批补读官网推荐技能方案（每 10 位仅 1 次批量请求，失败不影响主采集）
+        const pendingExtraDetails = targets.filter(
+          (av) => !av.unlocked && !cache.extraDetailFetchedIds.has(av.avatar_id)
+        );
+        for (let i = 0; i < pendingExtraDetails.length && !state.abortRequested; i += 10) {
+          const roleBefore = await resolveRole();
+          if (roleQuery(roleBefore) !== state.rosterQuery) {
+            await readRoster({ switchToLocked: true });
+            if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
+            return;
+          }
+          const chunk = pendingExtraDetails.slice(i, i + 10);
+          let detData = null;
+          let fatalExtraDetailErr = false;
+          try {
+            detData = await apiRequest(
+              `https://${API_HOST_LIST}/event/nap_cultivate_tool/user/batch_avatar_detail_v2?${q}`,
+              'POST',
+              {
+                avatar_list: chunk.map((av) => ({
+                  avatar_id: av.avatar_id,
+                  is_teaser: Boolean(av.is_teaser),
+                  teaser_need_weapon: false,
+                  teaser_sp_skill: false,
+                })),
+              }
+            );
+          } catch (err) {
+            if (!err || !err.retcode) fatalExtraDetailErr = true;
+          }
+          const roleAfter = await resolveRole();
+          if (roleQuery(roleAfter) !== state.rosterQuery) {
+            await readRoster({ switchToLocked: true });
+            if (state.rosterQuery) setStatus('账号或区服已变更，已更新名单。请重新确认采集范围。', 'warn');
+            return;
+          }
+          if (fatalExtraDetailErr) break;
+          if (detData) {
+            const detById = new Map();
+            for (const item of detData.list || []) {
+              if (item && item.avatar && item.avatar.id) {
+                detById.set(Number(item.avatar.id), item);
+              }
+            }
+            for (const av of chunk) {
+              if (!detById.has(av.avatar_id)) continue;
+              cache.extraDetailFetchedIds.add(av.avatar_id);
+              const rec = extractRecommendedPlan(detById.get(av.avatar_id));
+              if (Object.keys(rec.recommended_skills).length > 0) {
+                av.recommended_skills = rec.recommended_skills;
+                av.recommended_plan_name = rec.recommended_plan_name;
+              }
+            }
+          }
+          if (i + 10 < pendingExtraDetails.length && !state.abortRequested) await sleep(350);
+        }
         const builtinNames = {
           '10': '丁尼',
           '300001': '见习调查员记录',

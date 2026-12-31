@@ -35,7 +35,11 @@ from .models import (
     WeaponInfo,
     WeaponPlanPolicy,
 )
-from .offline_cost import AvatarBossMaterials, compute_avatar_consume_offline
+from .offline_cost import (
+    AvatarBossMaterials,
+    compute_avatar_consume_offline,
+    normalize_recommended_skills,
+)
 
 SNAPSHOT_SCHEMA = 'cultivate_snapshot_v1'
 
@@ -75,6 +79,11 @@ class CultivateSnapshot:
         """返回快照中核心材料映射（高维数据 + 周本）均完整的代理人 ID 集合。"""
         return {aid for aid, bm in self.avatar_materials.items() if bm.is_complete}
 
+    @property
+    def recommended_avatar_ids(self) -> set[int]:
+        """返回快照中带有官网推荐技能目标的代理人 ID 集合。"""
+        return {a.avatar_id for a in self.avatars if a.recommended_skills}
+
     def to_dict(self) -> dict[str, Any]:
         return {
             'schema': SNAPSHOT_SCHEMA,
@@ -104,6 +113,16 @@ class CultivateSnapshot:
                     'promotes': a.promotes,
                     'rank': a.rank,
                     'skills': {str(k): int(v) for k, v in a.skills.items()},
+                    **(
+                        {'recommended_skills': {str(k): int(v) for k, v in a.recommended_skills.items()}}
+                        if a.recommended_skills
+                        else {}
+                    ),
+                    **(
+                        {'recommended_plan_name': a.recommended_plan_name}
+                        if a.recommended_plan_name
+                        else {}
+                    ),
                     'signature_weapon_id': a.signature_weapon_id,
                     'equipped_weapon': (
                         {
@@ -216,6 +235,9 @@ class CultivateSnapshot:
                     star=int(wp_raw.get('star') or 1),
                 )
 
+            rec_skills = normalize_recommended_skills(raw_av.get('recommended_skills'))
+            rec_plan_name = str(raw_av.get('recommended_plan_name') or '').strip() if rec_skills else ''
+
             avatars.append(
                 AvatarDetail(
                     avatar_id=aid,
@@ -230,6 +252,8 @@ class CultivateSnapshot:
                     promotes=int(raw_av.get('promotes') or 1),
                     rank=int(raw_av.get('rank') or 0),
                     skills=skills,
+                    recommended_skills=rec_skills,
+                    recommended_plan_name=rec_plan_name,
                     equipped_weapon=weapon_info,
                     signature_weapon_id=int(raw_av.get('signature_weapon_id') or 0),
                 )

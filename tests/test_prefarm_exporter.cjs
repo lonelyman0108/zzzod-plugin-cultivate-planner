@@ -8,7 +8,17 @@ const script = readFileSync(resolve(__dirname, '../userscript/zzz-onedragon-cult
 
 function setup(
   failureConfig = 0,
-  { storage = new Map(), uid = '12345678', region = 'test', acquired = false, extraLocked = [] } = {}
+  {
+    storage = new Map(),
+    uid = '12345678',
+    region = 'test',
+    acquired = false,
+    extraLocked = [],
+    detailById = {},
+    extraDetailFailure = null,
+    onExtraDetailRequest = null,
+    omitDetailIds = new Set(),
+  } = {}
 ) {
   const elements = new Map();
   function element() {
@@ -26,6 +36,7 @@ function setup(
     };
   }
   const calls = [];
+  const detailCalls = [];
   const requests = [];
   const role = { game_uid: uid, region };
   const list = [
@@ -49,8 +60,41 @@ function setup(
       let data;
       if (url.includes('avatar_basic_list')) data = { list };
       else if (url.includes('batch_avatar_detail_v2')) {
-        assert.deepEqual(JSON.parse(init.body).avatar_list.map(item => item.avatar_id), acquired ? [102, 101] : [101]);
-        data = { list: list.filter(entry => entry.unlocked) };
+        const reqIds = JSON.parse(init.body).avatar_list.map(item => item.avatar_id);
+        detailCalls.push(reqIds);
+        const isExtraBatch = reqIds.some(id => {
+          const entry = list.find(item => item.avatar.id === id);
+          return entry && !entry.unlocked;
+        });
+        if (!isExtraBatch) {
+          assert.deepEqual(reqIds, acquired ? [102, 101] : [101]);
+        } else {
+          if (typeof onExtraDetailRequest === 'function') onExtraDetailRequest(reqIds, role);
+          if (extraDetailFailure) {
+            return {
+              ok: true,
+              json: async () => ({
+                retcode: extraDetailFailure.retcode,
+                message: extraDetailFailure.message || '详情暂不可用',
+              }),
+            };
+          }
+        }
+        data = {
+          list: reqIds
+            .filter(id => !omitDetailIds.has(id))
+            .map(id => {
+              const base = list.find(entry => entry.avatar.id === id);
+              if (!base) return null;
+              const extra = detailById[id] || {};
+              return {
+                ...base,
+                ...extra,
+                avatar: { ...base.avatar, ...(extra.avatar || {}) },
+              };
+            })
+            .filter(Boolean),
+        };
       } else if (url.includes('item_list')) data = { weapon: [] };
       else {
         assert.match(url, /avatar_calc/);
@@ -116,7 +160,20 @@ function setup(
     const counter = get('#od-probe-counter').textContent;
     return { snapshot: JSON.parse(window.__odLastSnapshotJson), calls, status, counter };
   }
-  return { get, showLocked, showUnlocked, toggle, readRoster, clickMain, clickRoster, collect, requests, calls, role };
+  return {
+    get,
+    showLocked,
+    showUnlocked,
+    toggle,
+    readRoster,
+    clickMain,
+    clickRoster,
+    collect,
+    requests,
+    calls,
+    detailCalls,
+    role,
+  };
 }
 
 test('默认单次点击直接串联读取名单并只采集已拥有角色，图鉴保留全部代理人', async () => {
@@ -176,9 +233,11 @@ test('先读名单自动展示未拥有且确认前不查材料，完成后增�
   assert.deepEqual(trimmed.calls.map(payload => payload.avatar_id), [101, 102, 103]);
   assert.deepEqual(Object.keys(trimmed.snapshot.avatar_materials), ['101']);
   assert.equal(trimmed.counter, '已采 1 / 1');
-  for (const api of ['avatar_basic_list', 'batch_avatar_detail_v2', 'item_list']) {
+  for (const api of ['avatar_basic_list', 'item_list']) {
     assert.equal(ui.requests.filter(url => url.includes(api)).length, 1);
   }
+  // 阶段 1 读已拥有 [101]，首次采加选补读 [102]，增量补采仅补读 [103]，取消加选零额外请求
+  assert.deepEqual(ui.detailCalls, [[101], [102], [103]]);
 });
 
 test('未拥有按编号倒序，切换方向不影响已拥有的等级排序或采集范围', async () => {
@@ -373,4 +432,166 @@ test('连续 3 次未知数值 retcode 触发熔断，不再请求剩余代理�
   assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 102, 103, 104]);
   assert.deepEqual(Object.keys(snapshot.avatar_materials), ['101']);
   assert.match(status, /连续 3 次接口异常/);
+});
+
+test('已拥有角色零额外请求提取官网 plan.item.skill 与 skill_upgrade 回退推荐目标', async () => {
+  const ui = setup(0, {
+    detailById: {
+      101: {
+        plan: {
+          name: '官方推荐方案',
+          item: {
+            skill: [
+              { skill_type: 1, level: 12 },
+              { skill_type: 3, level: 11 },
+              { skill_type: 0, level: 9 },
+              { skill_type: 2, level: 0 },
+              { skill_type: 99, level: 12 },
+            ],
+          },
+        },
+      },
+      102: {
+        plan: { name: '空方案', item: { skill: [{ skill_type: 1, level: 0 }] } },
+        avatar: {
+          skill_upgrade: {
+            first: [1, 3],
+            second: [0],
+            third: [2, 6],
+          },
+        },
+      },
+    },
+  });
+
+  // 1) 默认直采：仅已拥有角色，batch_avatar_detail_v2 仍只有 1 次（0 额外请求）
+  const first = await ui.collect();
+  assert.deepEqual(ui.detailCalls, [[101]]);
+  const av101 = first.snapshot.avatars.find(a => a.avatar_id === 101);
+  assert.equal(av101.recommended_plan_name, '官方推荐方案');
+  assert.deepEqual(av101.recommended_skills, { 0: 9, 1: 12, 3: 11, 5: 7 });
+  const av102Before = first.snapshot.avatars.find(a => a.avatar_id === 102);
+  assert.equal(av102Before.recommended_skills, undefined);
+
+  // 2) 增量加选未拥有 102：补读 1 次详情，按 skill_upgrade 回退生成推荐目标
+  await ui.showLocked();
+  ui.toggle(102, true);
+  const second = await ui.collect();
+  assert.deepEqual(ui.detailCalls, [[101], [102]]);
+  const av102After = second.snapshot.avatars.find(a => a.avatar_id === 102);
+  assert.equal(av102After.recommended_plan_name, '官方推荐加点');
+  assert.deepEqual(av102After.recommended_skills, { 0: 9, 1: 12, 2: 7, 3: 12, 5: 7, 6: 7 });
+
+  // 3) 取消再重新勾选 102：命中缓存，不再重复请求 batch_avatar_detail_v2 或 avatar_calc
+  ui.toggle(102, false);
+  ui.toggle(102, true);
+  await ui.collect();
+  assert.deepEqual(ui.detailCalls, [[101], [102]]);
+});
+
+test('未拥有角色补读官网推荐详情失败时不影响主材料采集且保留重试机会', async () => {
+  const uiFail = setup(0, { extraDetailFailure: { retcode: 42, message: '预告方案暂未开放' } });
+  await uiFail.readRoster();
+  uiFail.toggle(102, true);
+  const { snapshot, calls } = await uiFail.collect();
+  assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 102]);
+  assert.deepEqual(Object.keys(snapshot.avatar_materials), ['101', '102']);
+  const av102 = snapshot.avatars.find(a => a.avatar_id === 102);
+  assert.equal(av102.recommended_skills, undefined);
+  // 取消后再勾选并更新快照：因上次详情失败未入缓存，允许重新尝试补读详情
+  uiFail.toggle(102, false);
+  uiFail.toggle(102, true);
+  await uiFail.collect();
+  assert.deepEqual(uiFail.detailCalls, [[101], [102], [102]]);
+});
+
+test('重复 skill_type 取最大值并拒绝布尔/对象等非数字类型，补读期间切号立即中断更新名单', async () => {
+  const ui = setup(0, {
+    detailById: {
+      101: {
+        plan: {
+          name: '边界校验方案',
+          item: {
+            skill: [
+              { skill_type: 1, level: 12 },
+              { skill_type: 1, level: 2 },
+              { skill_type: true, level: 11 },
+              { skill_type: 0, level: true },
+              { skill_type: 2, level: [9] },
+              { skill_type: '3', level: '10' },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const first = await ui.collect();
+  const av101 = first.snapshot.avatars.find(a => a.avatar_id === 101);
+  assert.deepEqual(av101.recommended_skills, { 1: 12, 3: 10, 5: 7 });
+
+  // 阶段 2 补读未拥有详情期间切换账号：不得混入旧账号数据，应重新读新账号名单并等待确认
+  let switched = false;
+  const uiSwitch = setup(0, {
+    detailById: {
+      102: {
+        plan: { name: '异号方案', item: { skill: [{ skill_type: 1, level: 12 }] } },
+      },
+    },
+    onExtraDetailRequest(_reqIds, role) {
+      if (!switched) {
+        switched = true;
+        role.game_uid = '98765432';
+      }
+    },
+  });
+  await uiSwitch.readRoster();
+  uiSwitch.toggle(102, true);
+  await uiSwitch.clickMain();
+  assert.equal(uiSwitch.calls.length, 0);
+  assert.match(uiSwitch.get('#od-status-text').textContent, /账号或区服已变更/);
+  assert.equal(uiSwitch.get('#od-collect-label').textContent, '开始采集材料');
+
+  // 失败分支（非零 retcode）期间切换账号：同样必须立即中断并重读名单，不得继续用旧 q 调 avatar_calc
+  let switchedOnFail = false;
+  const uiSwitchFail = setup(0, {
+    extraDetailFailure: { retcode: 42, message: '详情接口异常' },
+    onExtraDetailRequest(_reqIds, role) {
+      if (!switchedOnFail) {
+        switchedOnFail = true;
+        role.game_uid = '98765432';
+      }
+    },
+  });
+  await uiSwitchFail.readRoster();
+  uiSwitchFail.toggle(102, true);
+  await uiSwitchFail.clickMain();
+  assert.equal(uiSwitchFail.calls.length, 0);
+  assert.match(uiSwitchFail.get('#od-status-text').textContent, /账号或区服已变更/);
+  assert.equal(uiSwitchFail.get('#od-collect-label').textContent, '开始采集材料');
+});
+
+test('同批未拥有详情仅返回部分角色时，只缓存已返回角色、缺失角色可重试', async () => {
+  const omitDetailIds = new Set([103]);
+  const ui = setup(0, {
+    omitDetailIds,
+    detailById: {
+      102: { plan: { name: '方案A', item: { skill: [{ skill_type: 1, level: 12 }] } } },
+      103: { plan: { name: '方案B', item: { skill: [{ skill_type: 3, level: 11 }] } } },
+    },
+  });
+  await ui.readRoster();
+  ui.toggle(102, true);
+  ui.toggle(103, true);
+  const first = await ui.collect();
+  assert.deepEqual(ui.detailCalls, [[101], [102, 103]]);
+  assert.deepEqual(first.snapshot.avatars.find(a => a.avatar_id === 102).recommended_skills, { 1: 12, 5: 7 });
+  assert.equal(first.snapshot.avatars.find(a => a.avatar_id === 103).recommended_skills, undefined);
+
+  // 下次请求恢复返回 103：仅重试缺失的 103，已缓存的 102 不再重复请求
+  omitDetailIds.delete(103);
+  ui.toggle(103, false);
+  ui.toggle(103, true);
+  const second = await ui.collect();
+  assert.deepEqual(ui.detailCalls, [[101], [102, 103], [103]]);
+  assert.deepEqual(second.snapshot.avatars.find(a => a.avatar_id === 103).recommended_skills, { 3: 11, 5: 7 });
 });

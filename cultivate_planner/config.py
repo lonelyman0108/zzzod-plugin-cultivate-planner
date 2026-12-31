@@ -9,6 +9,7 @@ from .core.models import (
     CardSplitStrategy,
     CommonResourcePriority,
     DeepPursuitScope,
+    DefaultTargetPreset,
     DropRateMode,
     PhaseDennyPriority,
     PhaseOrder,
@@ -218,6 +219,21 @@ class CultivatePlannerConfig(ApplicationConfig):
     @weapon_policy.setter
     def weapon_policy(self, value: str) -> None:
         self.update('weapon_policy', str(value))
+
+    @property
+    def default_target_preset(self) -> str:
+        raw = str(self.get('default_target_preset', DefaultTargetPreset.FIXED_11.value))
+        return (
+            raw
+            if raw in (m.value for m in DefaultTargetPreset)
+            else DefaultTargetPreset.FIXED_11.value
+        )
+
+    @default_target_preset.setter
+    def default_target_preset(self, value: str) -> None:
+        valid = {m.value for m in DefaultTargetPreset}
+        resolved = value if value in valid else DefaultTargetPreset.FIXED_11.value
+        self.update('default_target_preset', resolved)
 
     @property
     def card_split_strategy(self) -> str:

@@ -2263,3 +2263,160 @@ def test_phase_schedule_priority_workbench_reorders_role_segments_and_persists(
 
     iface2.close()
     app.processEvents()
+
+
+def test_official_recommended_preset_batch_dialog_and_default_sync(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """官网推荐技能目标：批量套用、单人弹窗、以及新角色默认策略（不覆盖已手改目标）。"""
+    from cultivate_planner.core.models import DefaultTargetPreset, SkillType
+    from cultivate_planner.ui.target_edit_dialog import TargetEditDialog
+
+    app, iface, configs = _build_headless_interface(tmp_path, monkeypatch)
+
+    snap = CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'exported_at': '2026-12-31T10:00:00+08:00',
+            'server': 'cn',
+            'role': {'uid': '***0001', 'region': 'prod_gf_cn', 'nickname': '测试绳匠', 'level': 60},
+            'selected_avatar_ids': [1091, 1021],
+            'avatars': [
+                {
+                    'avatar_id': 1091,
+                    'name': '星见雅',
+                    'rarity': 'S',
+                    'element_type': 202,
+                    'profession': 3,
+                    'unlocked': True,
+                    'level': 50,
+                    'promotes': 5,
+                    'rank': 0,
+                    'skills': {0: 10, 1: 8, 2: 5, 3: 8, 6: 5, 5: 5},
+                    'recommended_skills': {'0': 9, '1': 12, '2': 7, '3': 12, '6': 7, '5': 7},
+                    'recommended_plan_name': '官方推荐方案',
+                },
+                {
+                    'avatar_id': 1021,
+                    'name': '猫又',
+                    'rarity': 'S',
+                    'element_type': 200,
+                    'profession': 1,
+                    'unlocked': True,
+                    'level': 50,
+                    'promotes': 5,
+                    'rank': 0,
+                    'skills': {0: 7, 1: 7, 2: 7, 3: 7, 6: 7, 5: 5},
+                },
+                {
+                    'avatar_id': 1371,
+                    'name': '仪玄',
+                    'rarity': 'S',
+                    'element_type': 205,
+                    'profession': 6,
+                    'unlocked': False,
+                    'level': 0,
+                    'promotes': 1,
+                    'rank': 0,
+                    'skills': {},
+                    'recommended_skills': {'0': 11, '1': 12, '3': 12, '6': 9, '5': 7},
+                    'recommended_plan_name': '官方命破方案',
+                },
+            ],
+            'weapons': [],
+            'inventory': {'10': 500_000},
+            'inventory_by_name': {'丁尼': 500_000},
+            'avatar_materials': {
+                '1091': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '浊纹晶质'},
+                '1021': {'expert_name': '高维数据：凶刑讣告', 'weekly_name': '腥风之握'},
+            },
+        }
+    )
+
+    # 1) 默认 fixed_11 导入，再通过批量菜单套用官网推荐方案
+    iface.import_snapshot(snap)
+    app.processEvents()
+    by_id = {t.avatar_id: t for t in iface._state.targets}
+    assert by_id[1091].target_skills[SkillType.SPECIAL.value] == 11
+    assert by_id[1021].target_skills[SkillType.SPECIAL.value] == 11
+    assert by_id[1371].enabled is False
+
+    iface._batch_apply_official_recommended()
+    app.processEvents()
+    by_id = {t.avatar_id: t for t in iface._state.targets}
+    # 1091 已勾选且有推荐数据：普攻现 10 高于推荐 9 须保留 10，其余按推荐更新
+    assert by_id[1091].target_skills == {0: 10, 1: 12, 2: 7, 3: 12, 6: 7, 5: 7}
+    # 1021 无推荐数据：保留原目标 11
+    assert by_id[1021].target_skills == {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 7}
+    # 1371 未勾选：不受批量预设影响
+    assert by_id[1371].target_skills == {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 7}
+
+    # 2) 单人编辑弹窗：有推荐数据的代理人可点「官网推荐」且可继续微调；无推荐数据的禁用按钮
+    dlg_yes = TargetEditDialog(
+        snap.avatars,
+        snap.weapon_catalog,
+        existing=by_id[1371],
+        mapped_avatar_ids=snap.complete_mapped_avatar_ids,
+        strip_mindscape_bonus=True,
+        parent=iface,
+    )
+    assert dlg_yes.official_preset_btn.isEnabled() is True
+    assert '官方命破方案' in dlg_yes.recommended_info_label.text()
+    dlg_yes.official_preset_btn.click()
+    app.processEvents()
+    dlg_yes.skill_spins[SkillType.DODGE.value].setValue(8)  # 套用后仍可微调
+    built = dlg_yes.build_target()
+    assert built.target_skills == {0: 11, 1: 12, 2: 8, 3: 12, 6: 9, 5: 7}
+    dlg_yes.close()
+
+    dlg_no = TargetEditDialog(
+        snap.avatars,
+        snap.weapon_catalog,
+        existing=by_id[1021],
+        mapped_avatar_ids=snap.complete_mapped_avatar_ids,
+        strip_mindscape_bonus=True,
+        parent=iface,
+    )
+    assert dlg_no.official_preset_btn.isEnabled() is False
+    assert dlg_no.recommended_info_label.isVisible() is False
+    dlg_no.close()
+
+    # 3) 配置新角色默认目标为「优先官网推荐」：新增角色自动采用推荐目标，已有手改目标绝不被覆盖
+    iface._set_combo_by_data(
+        iface.default_target_preset_combo, DefaultTargetPreset.OFFICIAL_RECOMMENDED.value
+    )
+    app.processEvents()
+    assert configs[const.APP_ID].default_target_preset == DefaultTargetPreset.OFFICIAL_RECOMMENDED.value
+
+    # 手改 1091 的普攻目标为 12，再导入包含新角色 1401（带推荐）的快照
+    by_id[1091].target_skills[SkillType.BASIC.value] = 12
+    iface._save_state()
+    snap_dict = snap.to_dict()
+    snap_dict['avatars'].append(
+        {
+            'avatar_id': 1401,
+            'name': '爱丽丝',
+            'rarity': 'S',
+            'element_type': 200,
+            'profession': 3,
+            'unlocked': True,
+            'level': 1,
+            'promotes': 1,
+            'rank': 0,
+            'skills': {0: 1, 1: 1, 2: 1, 3: 1, 6: 1, 5: 1},
+            'recommended_skills': {'0': 11, '1': 12, '3': 11, '5': 7},
+            'recommended_plan_name': '官方异常方案',
+        }
+    )
+    iface.import_snapshot(CultivateSnapshot.from_dict(snap_dict))
+    app.processEvents()
+    by_id_after = {t.avatar_id: t for t in iface._state.targets}
+    assert by_id_after[1091].target_skills[SkillType.BASIC.value] == 12  # 手改不覆盖
+    assert by_id_after[1401].target_skills == {0: 11, 1: 12, 2: 1, 3: 11, 6: 1, 5: 7}
+
+    # 非法配置值自动回退 fixed_11
+    configs[const.APP_ID].update('default_target_preset', 'invalid_mode')
+    assert configs[const.APP_ID].default_target_preset == DefaultTargetPreset.FIXED_11.value
+
+    iface.close()
+    app.processEvents()

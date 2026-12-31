@@ -33,8 +33,10 @@ from ..core.models import (
 )
 from ..core.offline_cost import (
     avatar_level_cap,
+    format_recommended_skills_summary,
     get_agent_base_skills,
     resolve_effective_weapon,
+    resolve_recommended_target_skills,
     weapon_level_cap,
 )
 from .styles import BadgeLabel, get_palette
@@ -107,15 +109,23 @@ class TargetEditDialog(MessageBoxBase):
         self.weapon_status_label.setWordWrap(True)
         self.viewLayout.addWidget(self.weapon_status_label)
 
+        self.recommended_info_label = CaptionLabel('', self)
+        self.recommended_info_label.setWordWrap(True)
+        self.recommended_info_label.setVisible(False)
+        self.viewLayout.addWidget(self.recommended_info_label)
+
         # 2. 快捷预设
         preset_row = QHBoxLayout()
         preset_row.setSpacing(6)
         preset_row.addWidget(CaptionLabel('目标预设：', self))
+        self.official_preset_btn = PushButton('官网推荐', self)
+        self.official_preset_btn.clicked.connect(self._apply_official_recommended)
+        preset_row.addWidget(self.official_preset_btn)
         for label, lv, sk, core, wlv in (
-            ('60级 / 核心F / 技能11', 60, 11, 7, 60),
-            ('60级 / 核心F / 技能12', 60, 12, 7, 60),
-            ('60级 / 核心F / 技能9', 60, 9, 7, 60),
-            ('60级 / 核心F（不升普通技）', 60, 1, 7, 60),
+            ('60/F/技能11', 60, 11, 7, 60),
+            ('60/F/技能12', 60, 12, 7, 60),
+            ('60/F/技能9', 60, 9, 7, 60),
+            ('60/F（不升技）', 60, 1, 7, 60),
         ):
             btn = PushButton(label, self)
             btn.clicked.connect(
@@ -193,7 +203,7 @@ class TargetEditDialog(MessageBoxBase):
 
         self.yesButton.setText('保存目标')
         self.cancelButton.setText('取消')
-        self.widget.setMinimumWidth(620)
+        self.widget.setMinimumWidth(640)
 
     def _build_agent_summary_card(self, avatar_id: int) -> QFrame:
         pal = get_palette()
@@ -311,6 +321,8 @@ class TargetEditDialog(MessageBoxBase):
         if av is None:
             self.current_info_label.setText('')
             self.weapon_status_label.setText('')
+            self.recommended_info_label.setVisible(False)
+            self.official_preset_btn.setEnabled(False)
             return
 
         base_skills = get_agent_base_skills(av, strip_mindscape_bonus=self._strip_mindscape_bonus)
@@ -327,6 +339,22 @@ class TargetEditDialog(MessageBoxBase):
             self.current_info_label.setText(f'当前未拥有：按 Lv.1 初始练度估算全套材料 · {mapped_str}')
         else:
             self.current_info_label.setText(mapped_str)
+
+        rec_summary = format_recommended_skills_summary(av)
+        if rec_summary:
+            plan_name = av.recommended_plan_name or '官网养成方案'
+            self.recommended_info_label.setText(f'官网方案（{plan_name}）：{rec_summary}')
+            self.recommended_info_label.setVisible(True)
+            self.official_preset_btn.setEnabled(True)
+            self.official_preset_btn.setToolTip(
+                f'套用官网方案「{plan_name}」（{rec_summary}）；高于推荐的技能将保留当前基础等级'
+            )
+        else:
+            self.recommended_info_label.setText('')
+            self.recommended_info_label.setVisible(False)
+            self.official_preset_btn.setEnabled(False)
+            self.official_preset_btn.setToolTip('当前快照未包含该代理人的官网推荐技能数据')
+
         self._refresh_weapon_preview()
 
     def _refresh_weapon_preview(self) -> None:
@@ -364,6 +392,23 @@ class TargetEditDialog(MessageBoxBase):
         for sp in self.skill_spins.values():
             sp.setValue(sk)
         self.weapon_level_spin.setValue(wlv)
+        self._refresh_weapon_preview()
+
+    def _apply_official_recommended(self) -> None:
+        aid = self._current_avatar_id()
+        av = self._avatar_by_id.get(aid)
+        if av is None:
+            return
+        rec_skills = resolve_recommended_target_skills(
+            av, strip_mindscape_bonus=self._strip_mindscape_bonus
+        )
+        if rec_skills is None:
+            return
+        self.level_spin.setValue(60)
+        self.core_combo.setCurrentIndex(max(0, min(6, rec_skills.get(SkillType.CORE.value, 7) - 1)))
+        for st, sp in self.skill_spins.items():
+            sp.setValue(max(1, min(12, rec_skills.get(st, 1))))
+        self.weapon_level_spin.setValue(60)
         self._refresh_weapon_preview()
 
     def build_target(self) -> CultivateTarget:

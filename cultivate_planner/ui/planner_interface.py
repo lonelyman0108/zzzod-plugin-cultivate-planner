@@ -85,6 +85,7 @@ from ..core.models import (
     CommonResourcePriority,
     CultivateTarget,
     DeepPursuitScope,
+    DefaultTargetPreset,
     DropRateMode,
     DungeonFarmEntry,
     MaterialShortfall,
@@ -102,10 +103,12 @@ from ..core.models import (
 )
 from ..core.offline_cost import (
     avatar_level_cap,
+    format_recommended_skills_summary,
     get_agent_base_skills,
     is_agent_unmaxed,
     is_target_fulfilled,
     resolve_effective_weapon,
+    resolve_recommended_target_skills,
     weapon_level_cap,
 )
 from ..core.snapshot import CultivateSnapshot, SnapshotParseError, plan_from_snapshot
@@ -178,6 +181,11 @@ WEAPON_POLICY_OPTIONS: tuple[tuple[str, str], ...] = (
     ('仅核算已持有专属音擎（含仓库未装备）', WeaponPlanPolicy.SIGNATURE_ONLY.value),
     ('优先已持有专属音擎，未持有则采用当前装备', WeaponPlanPolicy.SIGNATURE_OR_EQUIPPED.value),
     ('始终采用当前装备音擎', WeaponPlanPolicy.EQUIPPED_ONLY.value),
+)
+
+DEFAULT_TARGET_PRESET_OPTIONS: tuple[tuple[str, str], ...] = (
+    ('固定模板（60级 / 核心F / 技能11）', DefaultTargetPreset.FIXED_11.value),
+    ('优先官网推荐方案（无数据时回退固定模板）', DefaultTargetPreset.OFFICIAL_RECOMMENDED.value),
 )
 
 SCHEDULE_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -680,6 +688,14 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         self.preset_btn = DropDownPushButton(FluentIcon.SETTING, '目标预设', card)
         preset_menu = RoundMenu(parent=self.preset_btn)
+        preset_menu.addAction(
+            Action(
+                FluentIcon.BOOK_SHELF,
+                '套用官网推荐方案（按角色差异化）',
+                triggered=lambda _c=False: self._batch_apply_official_recommended(),
+            )
+        )
+        preset_menu.addSeparator()
         preset_menu.addAction(
             Action(
                 FluentIcon.SETTING,
@@ -1218,6 +1234,22 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         skill_row.addStretch(1)
         cv.addLayout(skill_row)
 
+        # 分组 3：新角色默认培养目标
+        default_target_row = QHBoxLayout()
+        default_target_row.setContentsMargins(0, 0, 0, 0)
+        default_target_row.setSpacing(14)
+        default_target_row.addWidget(self._make_setting_label('新角色默认目标：', calc_card))
+        self.default_target_preset_combo = ComboBox(calc_card)
+        for lbl, val in DEFAULT_TARGET_PRESET_OPTIONS:
+            self.default_target_preset_combo.addItem(lbl, userData=val)
+        self.default_target_preset_combo.setMinimumWidth(280)
+        default_target_row.addWidget(self.default_target_preset_combo)
+        default_target_row.addWidget(
+            CaptionLabel('仅作用于新同步代理人，不覆盖已手动调整的目标。', calc_card)
+        )
+        default_target_row.addStretch(1)
+        cv.addLayout(default_target_row)
+
         outer.addWidget(calc_card)
 
         # 卡 2：写入一条龙配置
@@ -1304,6 +1336,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         )
         self.common_priority_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.weapon_policy_combo.currentIndexChanged.connect(self._on_settings_weapon_policy_changed)
+        self.default_target_preset_combo.currentIndexChanged.connect(self._on_default_target_preset_changed)
         self.card_split_combo.currentIndexChanged.connect(self._on_settings_card_split_changed)
         self.synth_combo.currentIndexChanged.connect(self._on_strategy_changed)
         self.drop_combo.currentIndexChanged.connect(self._on_strategy_changed)
@@ -1494,6 +1527,12 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             return CardSplitStrategy(raw)
         return CardSplitStrategy.AUTO_DAILY
 
+    def _current_default_target_preset(self) -> DefaultTargetPreset:
+        raw = str(self.default_target_preset_combo.currentData() or DefaultTargetPreset.FIXED_11.value)
+        if raw in (m.value for m in DefaultTargetPreset):
+            return DefaultTargetPreset(raw)
+        return DefaultTargetPreset.FIXED_11
+
     def _resolved_card_split_info(self) -> tuple[int, int, int, int]:
         """返回当前生效的 `(单场卡数, 单场耗电, 每日完整场数, 每日余留电量)`。"""
         daily = max(COMBAT_SIM_STAMINA_PER_CARD, int(self.daily_stamina_spin.value()))
@@ -1627,6 +1666,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._set_combo_by_data(self.common_priority_combo, self._config.common_resource_priority)
             self._set_combo_by_data(self.weapon_policy_combo, self._config.weapon_policy)
             self._set_combo_by_data(self.weapon_policy_quick_combo, self._config.weapon_policy)
+            self._set_combo_by_data(self.default_target_preset_combo, self._config.default_target_preset)
             self._set_combo_by_data(self.card_split_combo, self._config.card_split_strategy)
             self._set_combo_by_data(self.card_split_quick_combo, self._config.card_split_strategy)
             self._set_combo_by_data(self.synth_combo, self._config.synthesis_mode)
@@ -1683,6 +1723,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._config.weapon_policy = str(
             self.weapon_policy_combo.currentData() or WeaponPlanPolicy.SIGNATURE_ONLY.value
         )
+        self._config.default_target_preset = self._current_default_target_preset().value
         self._config.card_split_strategy = self._current_card_split_strategy().value
         self._config.synthesis_mode = str(self.synth_combo.currentData() or SynthesisMode.CONSERVATIVE_UP.value)
         self._config.drop_rate_mode = str(self.drop_combo.currentData() or DropRateMode.EXPECTED.value)
@@ -1811,6 +1852,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self._refresh_active_target_view(preserve_scroll=True)
         if self._snapshot is not None:
             self.recalculate_from_snapshot()
+
+    def _on_default_target_preset_changed(self) -> None:
+        if self._loading_ui:
+            return
+        self._save_strategy_config()
 
     def _refresh_snapshot_banner(self) -> None:
         if self._snapshot is None:
@@ -2174,7 +2220,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             dlg.deleteLater()
 
     def _make_default_target(self, av, *, enabled: bool = False) -> CultivateTarget:
-        return CultivateTarget(
+        target = CultivateTarget(
             avatar_id=av.avatar_id,
             avatar_name=av.name,
             enabled=enabled,
@@ -2184,6 +2230,13 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             target_weapon_name='',
             target_weapon_level=60,
         )
+        if self._current_default_target_preset() == DefaultTargetPreset.OFFICIAL_RECOMMENDED:
+            rec_skills = resolve_recommended_target_skills(
+                av, strip_mindscape_bonus=self._state.strip_mindscape_bonus
+            )
+            if rec_skills is not None:
+                target.target_skills = rec_skills
+        return target
 
     def _sync_targets_from_snapshot(self, snapshot: CultivateSnapshot) -> None:
         """将快照中全部代理人自动同步入目标清单，保留已有自定义目标与勾选状态。"""
@@ -2728,6 +2781,47 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.recalculate_from_snapshot()
         self._notify_success(f'已将预设应用于 {affected} 位已勾选的代理人。')
 
+    def _batch_apply_official_recommended(self) -> None:
+        if self._snapshot is None:
+            self._notify_warning('请先导入浏览器采集的快照 JSON。')
+            return
+        av_map = {a.avatar_id: a for a in self._snapshot.avatars}
+        enabled_targets = [t for t in self._state.targets if t.enabled]
+        if not enabled_targets:
+            self._notify_warning('当前没有已勾选的代理人。')
+            return
+        applied = 0
+        skipped = 0
+        for t in enabled_targets:
+            av = av_map.get(t.avatar_id)
+            if av is None:
+                skipped += 1
+                continue
+            rec_skills = resolve_recommended_target_skills(
+                av, strip_mindscape_bonus=self._state.strip_mindscape_bonus
+            )
+            if rec_skills is None:
+                skipped += 1
+                continue
+            t.target_level = 60
+            t.target_skills = rec_skills
+            t.target_weapon_level = 60
+            applied += 1
+        if applied == 0:
+            self._notify_warning(
+                '当前快照不包含所选代理人的官网推荐技能数据，请更新采集脚本至 v0.5.1 并重新采集导入。'
+            )
+            return
+        self._save_state()
+        self._refresh_active_target_view(preserve_scroll=True)
+        self.recalculate_from_snapshot()
+        if skipped > 0:
+            self._notify_success(
+                f'已为 {applied} 位代理人套用官网推荐目标（另有 {skipped} 位暂无推荐数据，保留原目标）。'
+            )
+        else:
+            self._notify_success(f'已为 {applied} 位已勾选的代理人套用官网推荐目标。')
+
     def _on_edit_target(self, target_idx: int) -> None:
         if target_idx < 0 or target_idx >= len(self._state.targets):
             return
@@ -3072,6 +3166,11 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                     tgt_str = str(tgt_list[0]) if len(set(tgt_list)) == 1 else '/'.join(str(x) for x in tgt_list)
                     sk_txt, sk_tone = f'{cur_str} → {tgt_str}', ''
                 sk_tip = f'普攻/闪避/支援/特殊/连携：当前基础 {cur_str} → 目标 {"/".join(str(x) for x in tgt_list)}'
+                if av is not None and av.recommended_skills:
+                    rec_line = format_recommended_skills_summary(av)
+                    if rec_line:
+                        plan_label = av.recommended_plan_name or '官网养成方案'
+                        sk_tip += f'\n官网方案（{plan_label}）：{rec_line}'
                 sk_color = (
                     QColor(pal.text_disabled)
                     if muted
