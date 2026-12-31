@@ -851,3 +851,97 @@ test('阶段 1 读练度与阶段 2 avatar_calc 期间切换账号均立即中�
   assert.match(env2.elements.get('#od-status-text').textContent, /账号或区服已变更/);
   assert.match(env2.elements.get('#od-role-pill').textContent, /8888/);
 });
+
+test('Esc 键可收起面板且 FAB 状态点随采集中、就绪与重新读名单正确同步与复位', async () => {
+  const elements = new Map();
+  const docListeners = new Map();
+  function makeElement() {
+    const classes = new Set();
+    return {
+      value: '', dataset: {}, style: {}, textContent: '', innerHTML: '',
+      classList: {
+        add(...names) { names.forEach(n => classes.add(n)); },
+        remove(...names) { names.forEach(n => classes.delete(n)); },
+        toggle(name, force) {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name);
+          else classes.delete(name);
+        },
+        contains: name => classes.has(name),
+      },
+      addEventListener(event, callback) { this[event] = callback; },
+      children: [],
+      appendChild(child) {
+        this.children.push(child);
+        if (child.id) elements.set(`#${child.id}`, child);
+      },
+      setAttribute() {}, querySelectorAll() { return []; },
+      querySelector(selector) {
+        if (!elements.has(selector)) elements.set(selector, makeElement());
+        return elements.get(selector);
+      },
+    };
+  }
+  const role = { game_uid: '12345678', region: 'prod_gf_cn' };
+  const list = [{ avatar: { id: 101, name_mi18n: '测试角色' }, unlocked: true }];
+  let sawRunningFab = false;
+  const window = {
+    XMLHttpRequest: class {},
+    async fetch(url) {
+      if (url.includes('avatar_calc')) {
+        const fab = elements.get('#od-zzz-fab');
+        sawRunningFab = fab.classList.contains('is-running') && !fab.classList.contains('is-ready');
+      }
+      let data = {};
+      if (url.includes('avatar_basic_list')) data = { list };
+      else if (url.includes('batch_avatar_detail_v2')) data = { list };
+      else if (url.includes('item_list')) data = { weapon: [] };
+      else {
+        data = {
+          user_owns_materials: { 10: 100 },
+          skill_consume: [
+            { id: 20, name: '高维数据：测试', cnt: 60 },
+            { id: 30, name: '测试周本', cnt: 9 },
+          ],
+        };
+      }
+      return { ok: true, json: async () => ({ retcode: 0, data }) };
+    },
+  };
+  runInNewContext(script, {
+    window, location: { hostname: 'act.mihoyo.com' }, AbortController,
+    document: {
+      cookie: '', head: makeElement(), body: makeElement(), getElementById() { return null; },
+      createElement: makeElement, createDocumentFragment: makeElement,
+      addEventListener(event, cb) { docListeners.set(event, cb); },
+    },
+    localStorage: {
+      getItem: key => key.startsWith('@me/') ? JSON.stringify(role) : null,
+      setItem() {}, removeItem() {},
+    },
+    setTimeout(callback, delay) { if (delay < 15000) callback(); }, clearTimeout() {},
+  });
+
+  const fab = elements.get('#od-zzz-fab');
+  const panel = elements.get('#od-zzz-panel');
+  const fabLabel = elements.get('#od-fab-label');
+
+  // 1) 点击 FAB 打开面板，按 Esc 收起
+  fab.click();
+  assert.equal(panel.classList.contains('open'), true);
+  docListeners.get('keydown')({ key: 'Escape' });
+  assert.equal(panel.classList.contains('open'), false);
+
+  // 2) 采集中 FAB 进入 is-running，完成后切到 is-ready（「快照已就绪」）
+  await elements.get('#od-collect-btn').click();
+  assert.equal(sawRunningFab, true);
+  assert.equal(fab.classList.contains('is-running'), false);
+  assert.equal(fab.classList.contains('is-ready'), true);
+  assert.equal(fabLabel.textContent, '快照已就绪');
+
+  // 3) 重新读取名单清空旧快照后，FAB 复位为待开始态
+  await elements.get('#od-roster-btn').click();
+  assert.equal(fab.classList.contains('is-running'), false);
+  assert.equal(fab.classList.contains('is-ready'), false);
+  assert.equal(fabLabel.textContent, '采集至 OneDragon');
+});

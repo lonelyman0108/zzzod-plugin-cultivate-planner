@@ -167,6 +167,23 @@ def apply_divider_style(line: QFrame) -> None:
     line.setStyleSheet(f'QFrame#{obj} {{ background-color: {pal.divider}; border: none; }}')
 
 
+def clear_layout_widgets(layout) -> None:
+    """立即隐藏并卸载布局内所有子控件后再延迟销毁，杜绝 Qt 重绘周期内的新旧控件叠影。"""
+    while layout.count():
+        item = layout.takeAt(0)
+        if item is None:
+            continue
+        w = item.widget()
+        if w is not None:
+            w.hide()
+            w.setParent(None)
+            w.deleteLater()
+        else:
+            sub = item.layout()
+            if sub is not None:
+                clear_layout_widgets(sub)
+
+
 class ElidedLabel(QLabel):
     """单行自动右侧省略标签：`text()` 保持完整内容，窄布局下自动收缩省略且不撑爆父容器。"""
 
@@ -258,8 +275,8 @@ class KpiCard(QFrame):
         outer.addWidget(self._stripe)
 
         body = QVBoxLayout()
-        body.setContentsMargins(12, 10, 12, 10)
-        body.setSpacing(3)
+        body.setContentsMargins(12, 8, 12, 8)
+        body.setSpacing(2)
 
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
@@ -312,7 +329,7 @@ class KpiCard(QFrame):
         self.title_label.setStyleSheet(
             f'QLabel#plannerKpiTitle {{'
             f' color: {pal.text_secondary};'
-            f' font-size: 12px;'
+            f' font-size: 11.5px;'
             f' font-weight: 500;'
             f' background: transparent;'
             f' border: none;'
@@ -321,7 +338,7 @@ class KpiCard(QFrame):
         self.value_label.setStyleSheet(
             f'QLabel#plannerKpiValue {{'
             f' color: {pal.text_primary};'
-            f' font-size: 21px;'
+            f' font-size: 19px;'
             f' font-weight: 700;'
             f' background: transparent;'
             f' border: none;'
@@ -344,7 +361,7 @@ class InventoryStrip(QFrame):
         super().__init__(parent)
         self.setObjectName('plannerInventoryStrip')
         self._outer = QHBoxLayout(self)
-        self._outer.setContentsMargins(12, 6, 10, 6)
+        self._outer.setContentsMargins(12, 5, 8, 5)
         self._outer.setSpacing(10)
 
         self._content_host = QWidget(self)
@@ -374,11 +391,7 @@ class InventoryStrip(QFrame):
         self._label_widgets.clear()
         self._value_widgets.clear()
         self._dividers.clear()
-        while self._layout.count():
-            item = self._layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        clear_layout_widgets(self._layout)
 
     def set_empty_hint(self, text: str) -> None:
         self._items = []
@@ -460,8 +473,8 @@ class NoticeBanner(QFrame):
         outer.addWidget(self._stripe)
 
         body = QVBoxLayout()
-        body.setContentsMargins(12, 8, 14, 8)
-        body.setSpacing(3)
+        body.setContentsMargins(12, 6, 14, 6)
+        body.setSpacing(2)
 
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
@@ -1166,11 +1179,7 @@ class PrioritySummaryStrip(QFrame):
         self._chip_badges.clear()
         self._arrow_labels.clear()
         self._empty_label = None
-        while self._chips_layout.count():
-            item = self._chips_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        clear_layout_widgets(self._chips_layout)
 
     def set_sequence(
         self,
@@ -1742,7 +1751,7 @@ class PlanStageHeaderWidget(QFrame):
     def refresh_theme(self) -> None:
         pal = get_palette()
         accent_spec = pal.tones.get(self._accent_tone, pal.tones['blue'])
-        header_bg = pal.card_bg if self._sub_level else pal.subtle_bg
+        header_bg = pal.subtle_bg if self._sub_level else pal.kpi_bg
         title_size = '12.5px' if self._sub_level else '13px'
         title_weight = '600' if self._sub_level else '700'
         self.setStyleSheet(
@@ -1775,23 +1784,23 @@ class PlanStageHeaderWidget(QFrame):
 
 
 class PlanPhaseStrip(QFrame):
-    """刷本计划页「按养成阶段」模式的分阶段总览条（阶段名 / 人数 / 电量 / 状态 + 合计行）。"""
+    """刷本计划页「按养成阶段」模式的横向三步阶段总览条（阶段卡片横排 + 底部紧凑合计行）。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName('plannerPhaseStrip')
-        self._row_widgets: list[tuple[QWidget, BadgeLabel, QLabel, QLabel, QLabel, BadgeLabel]] = []
+        self._row_widgets: list[tuple[QFrame, BadgeLabel, QLabel, QLabel, QLabel, BadgeLabel]] = []
         self._total_text: str = ''
 
         self._root = QVBoxLayout(self)
-        self._root.setContentsMargins(12, 8, 12, 8)
-        self._root.setSpacing(5)
+        self._root.setContentsMargins(10, 8, 10, 7)
+        self._root.setSpacing(6)
 
         self._rows_host = QWidget(self)
         self._rows_host.setStyleSheet('background: transparent; border: none;')
-        self._rows_layout = QVBoxLayout(self._rows_host)
+        self._rows_layout = QHBoxLayout(self._rows_host)
         self._rows_layout.setContentsMargins(0, 0, 0, 0)
-        self._rows_layout.setSpacing(4)
+        self._rows_layout.setSpacing(8)
         self._root.addWidget(self._rows_host)
 
         self.total_label = QLabel('', self)
@@ -1802,11 +1811,7 @@ class PlanPhaseStrip(QFrame):
 
     def _clear_rows(self) -> None:
         self._row_widgets.clear()
-        while self._rows_layout.count():
-            item = self._rows_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        clear_layout_widgets(self._rows_layout)
 
     def set_phases(
         self,
@@ -1816,31 +1821,37 @@ class PlanPhaseStrip(QFrame):
         """`rows` 项为 `(序号徽标, 阶段名, 人数文本, 电量文本, 状态文本, 状态色调)`。"""
         self._clear_rows()
         for badge_text, title, agents_text, stamina_text, status_text, status_tone in rows:
-            row_widget = QWidget(self._rows_host)
-            row_widget.setStyleSheet('background: transparent; border: none;')
-            lay = QHBoxLayout(row_widget)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(8)
+            card = QFrame(self._rows_host)
+            card.setObjectName('plannerPhaseStepCard')
+            v = QVBoxLayout(card)
+            v.setContentsMargins(10, 6, 10, 6)
+            v.setSpacing(4)
 
-            badge = BadgeLabel(badge_text, tone='blue', compact=True, parent=row_widget)
-            lay.addWidget(badge)
-
-            title_lbl = QLabel(title, row_widget)
-            lay.addWidget(title_lbl)
-            lay.addStretch(1)
-
-            agents_lbl = QLabel(agents_text, row_widget)
-            lay.addWidget(agents_lbl)
-
-            stamina_lbl = QLabel(stamina_text, row_widget)
-            lay.addWidget(stamina_lbl)
-
+            top = QHBoxLayout()
+            top.setContentsMargins(0, 0, 0, 0)
+            top.setSpacing(6)
+            badge = BadgeLabel(badge_text, tone='blue', compact=True, parent=card)
+            top.addWidget(badge)
+            title_lbl = ElidedLabel(title, card)
+            title_lbl.setToolTip(title)
+            top.addWidget(title_lbl, stretch=1)
             tone = status_tone if status_tone in get_palette().tones else 'muted'
-            status_badge = BadgeLabel(status_text, tone=tone, compact=True, parent=row_widget)
-            lay.addWidget(status_badge)
+            status_badge = BadgeLabel(status_text, tone=tone, compact=True, parent=card)
+            top.addWidget(status_badge)
+            v.addLayout(top)
 
-            self._rows_layout.addWidget(row_widget)
-            self._row_widgets.append((row_widget, badge, title_lbl, agents_lbl, stamina_lbl, status_badge))
+            bot = QHBoxLayout()
+            bot.setContentsMargins(0, 0, 0, 0)
+            bot.setSpacing(8)
+            agents_lbl = QLabel(agents_text, card)
+            bot.addWidget(agents_lbl)
+            stamina_lbl = QLabel(stamina_text, card)
+            bot.addWidget(stamina_lbl)
+            bot.addStretch(1)
+            v.addLayout(bot)
+
+            self._rows_layout.addWidget(card, stretch=1)
+            self._row_widgets.append((card, badge, title_lbl, agents_lbl, stamina_lbl, status_badge))
 
         self._total_text = total_text
         self.total_label.setText(total_text)
@@ -1856,20 +1867,28 @@ class PlanPhaseStrip(QFrame):
             f' border-radius: 8px;'
             f'}}'
         )
-        for _row_widget, badge, title_lbl, agents_lbl, stamina_lbl, status_badge in self._row_widgets:
+        card_qss = (
+            f'QFrame#plannerPhaseStepCard {{'
+            f' background-color: {pal.kpi_bg};'
+            f' border: 1px solid {pal.kpi_border};'
+            f' border-radius: 7px;'
+            f'}}'
+        )
+        for card, badge, title_lbl, agents_lbl, stamina_lbl, status_badge in self._row_widgets:
+            card.setStyleSheet(card_qss)
             badge.refresh_theme()
             title_lbl.setStyleSheet(
                 f'color: {pal.text_primary}; font-size: 12.5px; font-weight: 700; background: transparent; border: none;'
             )
             agents_lbl.setStyleSheet(
-                f'color: {pal.text_muted}; font-size: 12px; background: transparent; border: none;'
+                f'color: {pal.text_muted}; font-size: 11.5px; background: transparent; border: none;'
             )
             stamina_lbl.setStyleSheet(
                 f'color: {pal.text_secondary}; font-size: 12px; font-weight: 600; background: transparent; border: none;'
             )
             status_badge.refresh_theme()
         self.total_label.setStyleSheet(
-            f'color: {pal.text_secondary}; font-size: 12px; font-weight: 600; background: transparent; border: none;'
+            f'color: {pal.text_muted}; font-size: 11.5px; font-weight: 500; background: transparent; border: none;'
         )
 
 _PHASE_ORDER_BADGES: tuple[str, ...] = ('①', '②', '③')

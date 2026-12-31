@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -346,7 +347,7 @@ def _format_exp_short(amount: int) -> str:
 if DraggableListItem is not None:
 
     class _PriorityDraggableItem(DraggableListItem):
-        """顺位工作台可拖拽条目包装器（紧致边距并承载 PriorityAgentCard）。"""
+        """顺位工作台可拖拽条目包装器（显式固定 56px 项高，杜绝外层滚动区把卡片压扁）。"""
 
         def __init__(self, avatar_id: int, index: int, card: PriorityAgentCard, parent=None) -> None:
             super().__init__(
@@ -357,6 +358,8 @@ if DraggableListItem is not None:
                 enable_opacity_effect=False,
             )
             self.card = card
+            self.setFixedHeight(56)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             lay = self.layout()
             if lay is not None:
                 lay.setContentsMargins(0, 3, 0, 3)
@@ -520,8 +523,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
     def get_content_widget(self) -> QWidget:
         root = QWidget()
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(0, 0, 0, 10)
+        layout.setSpacing(8)
 
         layout.addWidget(self._build_header_card(root))
         layout.addWidget(self._build_notice_banner(root))
@@ -567,8 +570,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
     def _build_header_card(self, parent: QWidget) -> CardWidget:
         card = CardWidget(parent)
         v = QVBoxLayout(card)
-        v.setContentsMargins(16, 14, 16, 14)
-        v.setSpacing(10)
+        v.setContentsMargins(14, 11, 14, 11)
+        v.setSpacing(8)
 
         # 第 1 行：主标题 + 账号状态徽章 + 右侧 3 个操作按钮
         top_row = QHBoxLayout()
@@ -659,8 +662,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
     def _build_targets_tab(self, parent: QWidget) -> QWidget:
         card = CardWidget(parent)
         v = QVBoxLayout(card)
-        v.setContentsMargins(14, 12, 14, 12)
-        v.setSpacing(8)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(6)
 
         # 工具栏第 1 行：排程策略 + 音擎策略 + 目标预设
         strategy_row = QHBoxLayout()
@@ -778,6 +781,16 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         self.quick_select_none_btn.clicked.connect(lambda _c=False: self._quick_select_targets('none'))
         action_row.addWidget(self.quick_select_none_btn)
 
+        for qbtn in (
+            self.quick_select_s_btn,
+            self.quick_select_a_btn,
+            self.quick_select_unmaxed_btn,
+            self.quick_select_all_btn,
+            self.quick_select_none_btn,
+        ):
+            qbtn.setFixedHeight(28)
+            qbtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
         action_row.addStretch(1)
 
         self.target_search_edit = SearchLineEdit(card)
@@ -824,7 +837,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             ['勾选', '代理人', '等级 / 突破', '核心技', '普通技 (现 → 目标)', '音擎核算', '操作']
         )
         self.target_table.verticalHeader().setVisible(False)
-        self.target_table.verticalHeader().setDefaultSectionSize(46)
+        self.target_table.verticalHeader().setDefaultSectionSize(44)
         self.target_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.target_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.target_table.setAlternatingRowColors(True)
@@ -887,9 +900,10 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         if DraggableList is not None:
             self.priority_drag_list: Any = DraggableList(self._priority_list_container)
+            self.priority_drag_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             drag_lay = self.priority_drag_list.layout()
             if drag_lay is not None:
-                drag_lay.setContentsMargins(0, 0, 0, 4)
+                drag_lay.setContentsMargins(0, 0, 8, 4)
                 drag_lay.setSpacing(2)
             self.priority_drag_list.order_changed.connect(self._on_priority_drag_order_changed)
             self._priority_container_layout.addWidget(self.priority_drag_list)
@@ -924,8 +938,8 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
     def _build_plans_tab(self, parent: QWidget) -> QWidget:
         card = CardWidget(parent)
         v = QVBoxLayout(card)
-        v.setContentsMargins(14, 12, 14, 12)
-        v.setSpacing(8)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(6)
 
         bar = QHBoxLayout()
         bar.setSpacing(6)
@@ -1081,7 +1095,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
     def _configure_settings_grid(grid: QGridLayout) -> None:
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(12)
+        grid.setVerticalSpacing(8)
         grid.setColumnMinimumWidth(0, SETTINGS_LABEL_WIDTH)
         grid.setColumnMinimumWidth(2, 20)
         grid.setColumnMinimumWidth(3, SETTINGS_LABEL_WIDTH)
@@ -1095,18 +1109,19 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         wrap = QWidget(parent)
         outer = QVBoxLayout(wrap)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(10)
+        outer.setSpacing(8)
 
         # 卡 1：材料核算策略
         calc_card = CardWidget(wrap)
         cv = QVBoxLayout(calc_card)
-        cv.setContentsMargins(16, 12, 16, 14)
-        cv.setSpacing(10)
+        cv.setContentsMargins(16, 10, 16, 12)
+        cv.setSpacing(8)
 
-        calc_hdr = QVBoxLayout()
-        calc_hdr.setSpacing(2)
+        calc_hdr = QHBoxLayout()
+        calc_hdr.setSpacing(10)
         calc_hdr.addWidget(StrongBodyLabel('材料核算策略', calc_card))
         calc_hdr.addWidget(CaptionLabel('调整配置后自动重新核算材料缺口与副本计划。', calc_card))
+        calc_hdr.addStretch(1)
         cv.addLayout(calc_hdr)
 
         g1 = QGridLayout()
@@ -1257,13 +1272,14 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         # 卡 2：写入一条龙配置
         write_card = CardWidget(wrap)
         wv = QVBoxLayout(write_card)
-        wv.setContentsMargins(16, 12, 16, 14)
-        wv.setSpacing(10)
+        wv.setContentsMargins(16, 10, 16, 12)
+        wv.setSpacing(8)
 
-        write_hdr = QVBoxLayout()
-        write_hdr.setSpacing(2)
+        write_hdr = QHBoxLayout()
+        write_hdr.setSpacing(10)
         write_hdr.addWidget(StrongBodyLabel('写入一条龙配置', write_card))
         write_hdr.addWidget(CaptionLabel('配置写入 OneDragon 体力计划与恶名狩猎时的合并策略与默认编队。', write_card))
+        write_hdr.addStretch(1)
         wv.addLayout(write_hdr)
 
         g2 = QGridLayout()
@@ -2452,15 +2468,23 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 )
 
     def _clear_priority_workbench_items(self) -> None:
+        for card in self._priority_cards:
+            card.hide()
         self._priority_cards.clear()
         self._priority_visible_ids.clear()
         if self.priority_drag_list is not None:
+            for item in list(getattr(self.priority_drag_list, '_items', [])):
+                item.hide()
+                item.setParent(None)
             self.priority_drag_list.clear()
+            self.priority_drag_list.setFixedHeight(0)
         elif self._priority_fallback_layout is not None:  # pragma: no cover
             while self._priority_fallback_layout.count():
                 item = self._priority_fallback_layout.takeAt(0)
                 w = item.widget()
                 if w is not None:
+                    w.hide()
+                    w.setParent(None)
                     w.deleteLater()
 
     def _refresh_priority_workbench(self, *, preserve_scroll: bool = True) -> None:
@@ -2562,6 +2586,12 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 self.priority_drag_list.add_list_item(drag_item)
             elif self._priority_fallback_layout is not None:  # pragma: no cover
                 self._priority_fallback_layout.addWidget(card)
+
+        if self.priority_drag_list is not None:
+            # 每条 56px + 2px 间距 + 顶部/底部留白，显式固定总高以确保 QScrollArea 正常滚动且不压扁卡片
+            total_h = total_vis * 56 + max(0, total_vis - 1) * 2 + 8
+            self.priority_drag_list.setFixedHeight(total_h)
+            self._priority_list_container.adjustSize()
 
         if preserve_scroll:
             sb = self.priority_scroll_area.verticalScrollBar()
@@ -3047,7 +3077,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
             for r, (real_idx, target, av, fulfilled, resolved_wp) in enumerate(visible_rows):
                 muted = not target.enabled
-                self.target_table.setRowHeight(r, 46)
+                self.target_table.setRowHeight(r, 44)
 
                 # Col 0: 启用勾选框（NoFocus 彻底杜绝滚动跳顶）
                 cb_wrap = QWidget()
@@ -3205,7 +3235,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 ops_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 edit_btn = PushButton('配置目标', ops)
                 edit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                edit_btn.setFixedWidth(82)
+                edit_btn.setFixedSize(82, 28)
                 edit_btn.clicked.connect(lambda _c=False, tidx=real_idx: self._on_edit_target(tidx))
                 ops_lay.addWidget(edit_btn)
                 self.target_table.setCellWidget(r, 6, ops)

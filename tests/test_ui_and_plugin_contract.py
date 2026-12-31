@@ -2420,3 +2420,104 @@ def test_official_recommended_preset_batch_dialog_and_default_sync(
 
     iface.close()
     app.processEvents()
+
+
+def test_inventory_strip_no_ghost_overlap_and_priority_workbench_card_heights(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """回归：1) 顶部库存条零叠影；2) 36 人顺位工作台卡片完整高度；3) 1008×680 窄窗长状态三步阶段卡无溢出；4) 弹窗实时主题切换。"""
+    from PySide6.QtWidgets import QLabel, QMainWindow
+    from qfluentwidgets import Theme, setTheme
+
+    from cultivate_planner.core.models import PlanScheduleMode
+    from cultivate_planner.ui.snapshot_import_dialog import SnapshotImportDialog
+    from cultivate_planner.ui.styles import DARK_PALETTE, LIGHT_PALETTE
+    from cultivate_planner.ui.target_edit_dialog import TargetEditDialog
+
+    app, iface, _configs = _build_headless_interface(tmp_path, monkeypatch)
+    win = QMainWindow()
+    win.resize(1008, 680)
+    win.setCentralWidget(iface)
+    try:
+        win.show()
+        app.processEvents()
+
+        # 空态下仅存在 1 个空态提示标签，无重叠残影
+        empty_labels = [
+            lbl for lbl in iface.inventory_strip._content_host.findChildren(QLabel) if lbl.isVisible()
+        ]
+        assert len(empty_labels) == 1
+
+        # 导入 36 位已拥有代理人快照后，旧的空态提示标签必须立即隐藏并卸载，彻底杜绝叠字
+        snap = _make_large_snapshot(owned_count=36, unowned_count=4)
+        iface.import_snapshot(snap)
+        app.processEvents()
+
+        live_labels = [
+            lbl for lbl in iface.inventory_strip._content_host.findChildren(QLabel) if lbl.isVisible()
+        ]
+        assert all('尚未导入养成快照' not in lbl.text() for lbl in live_labels)
+        assert len(live_labels) >= 6
+
+        # 切到按养成阶段并进入顺位工作台：全部 36 张可拖拽卡片均保持完整高度（>= 50px），不被 QScrollArea 压扁
+        idx_phase = iface.schedule_mode_quick_combo.findData(PlanScheduleMode.PHASE.value)
+        iface.schedule_mode_quick_combo.setCurrentIndex(idx_phase)
+        app.processEvents()
+        iface._on_toggle_priority_workbench()
+        app.processEvents()
+
+        assert iface.priority_drag_list is not None
+        assert len(iface._priority_cards) == 36
+        assert iface.priority_drag_list.height() >= 36 * 56
+        assert all(card.height() >= 50 for card in iface._priority_cards)
+
+        # 1008×680 窄窗下验证横向三步阶段总览条 + 超长状态文本无横向溢出且每张卡完整显示
+        iface.pivot.setCurrentItem('plans')
+        iface.stack.setCurrentIndex(1)
+        app.processEvents()
+        strip = iface.plan_phase_strip
+        assert not strip.isHidden()
+        strip.set_phases(
+            [
+                ('①', '角色等级与突破', '12 位', '20,400 电量', '已执行 12/24 场 · 数据不完整', 'amber'),
+                ('②', '技能与核心', '22 位', '68,400 电量', '已执行 18/36 场 · 部分未纳入', 'amber'),
+                ('③', '音擎', '11 位', '10,200 电量', '待刷取（0/18 场）', 'blue'),
+            ],
+            '合计 99,000 电量 · 按每日 240 电量估算约 412.5 天',
+        )
+        app.processEvents()
+        assert len(strip._row_widgets) == 3
+        assert strip.height() <= 105
+        assert strip.minimumSizeHint().width() <= strip.width()
+        for card, _badge, _title, _agents, _stamina, status_badge in strip._row_widgets:
+            assert card.width() >= 220
+            assert status_badge.width() <= card.width()
+
+        # 弹窗运行期切换暗/亮主题，自定义 QSS 背景色应实时更新且关闭后干净断开信号
+        setTheme(Theme.DARK)
+        app.processEvents()
+        dlg = TargetEditDialog(
+            avatars=snap.avatars,
+            weapons=snap.weapon_catalog,
+            existing=iface._state.targets[0],
+            mapped_avatar_ids=snap.complete_mapped_avatar_ids,
+            parent=iface,
+        )
+        idlg = SnapshotImportDialog(parent=iface)
+        assert DARK_PALETTE.subtle_bg in dlg._summary_card.styleSheet()
+        assert DARK_PALETTE.subtle_bg in idlg._status_box.styleSheet()
+
+        setTheme(Theme.LIGHT)
+        app.processEvents()
+        assert LIGHT_PALETTE.subtle_bg in dlg._summary_card.styleSheet()
+        assert LIGHT_PALETTE.subtle_bg in idlg._status_box.styleSheet()
+
+        dlg.close()
+        idlg.close()
+        assert dlg._theme_connected is False
+        assert idlg._theme_connected is False
+        setTheme(Theme.DARK)
+        app.processEvents()
+    finally:
+        win.close()
+        app.processEvents()

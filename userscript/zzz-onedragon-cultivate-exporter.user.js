@@ -638,6 +638,10 @@
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
       }
+      @keyframes od-pulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.45; transform: scale(0.86); }
+      }
       .od-spin { animation: od-spin 0.9s linear infinite; }
 
       #od-zzz-fab {
@@ -648,46 +652,66 @@
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        background: linear-gradient(135deg, #212838 0%, #151a26 100%);
-        color: #f4cc58;
-        border: 1px solid rgba(244, 204, 88, 0.48);
+        background: rgba(20, 22, 28, 0.94);
+        backdrop-filter: blur(12px);
+        color: #f3cc58;
+        border: 1px solid rgba(243, 204, 88, 0.46);
         border-radius: 999px;
-        padding: 10px 16px;
+        padding: 9px 16px;
         font-size: 13px;
         font-weight: 700;
         letter-spacing: 0.01em;
         cursor: pointer;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.08);
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-        transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+        transition: transform 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
       }
       #od-zzz-fab:hover {
-        background: linear-gradient(135deg, #293247 0%, #1b2232 100%);
-        border-color: rgba(244, 204, 88, 0.78);
+        background: rgba(28, 31, 40, 0.98);
+        border-color: rgba(243, 204, 88, 0.82);
         transform: translateY(-1px);
-        box-shadow: 0 14px 32px rgba(0, 0, 0, 0.56);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
+      }
+      .od-fab-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        display: none;
+        flex-shrink: 0;
+      }
+      #od-zzz-fab.is-running .od-fab-dot {
+        display: inline-block;
+        background: #f3cc58;
+        box-shadow: 0 0 8px rgba(243, 204, 88, 0.85);
+        animation: od-pulse 1.2s ease-in-out infinite;
+      }
+      #od-zzz-fab.is-ready .od-fab-dot {
+        display: inline-block;
+        background: #52d69a;
+        box-shadow: 0 0 8px rgba(82, 214, 154, 0.75);
       }
       #od-zzz-fab:focus-visible,
       #od-zzz-panel button:focus-visible,
       #od-zzz-panel input:focus-visible {
-        outline: 2px solid #f4cc58;
+        outline: 2px solid #f3cc58;
         outline-offset: 2px;
       }
 
-      /* ─── 宽版左右双栏主面板 ─── */
+      /* ─── 宽版左右双栏主面板（绝区零炭黑玻璃质感） ─── */
       #od-zzz-panel {
         position: fixed;
         right: 16px;
         bottom: 72px;
-        width: min(860px, calc(100vw - 32px));
-        height: min(600px, calc(100vh - 96px));
+        width: min(904px, calc(100vw - 32px));
+        height: min(616px, calc(100vh - 96px));
         z-index: 99999;
         color-scheme: dark;
-        background: #10141e;
-        color: #eef3fc;
-        border: 1px solid #283247;
+        background: rgba(18, 20, 26, 0.96);
+        backdrop-filter: blur(18px);
+        color: #f1f4fa;
+        border: 1px solid rgba(255, 255, 255, 0.11);
         border-radius: 16px;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+        box-shadow: 0 28px 68px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.06);
         display: none;
         flex-direction: column;
         overflow: hidden;
@@ -703,17 +727,17 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        padding: 11px 16px;
-        background: #141926;
-        border-bottom: 1px solid #222c40;
+        padding: 10px 16px;
+        background: rgba(24, 27, 35, 0.94);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
       }
       .od-brand-icon {
         width: 28px;
         height: 28px;
         border-radius: 8px;
-        background: rgba(229, 185, 61, 0.14);
-        border: 1px solid rgba(229, 185, 61, 0.36);
-        color: #f4cc58;
+        background: rgba(242, 201, 76, 0.14);
+        border: 1px solid rgba(242, 201, 76, 0.38);
+        color: #f3cc58;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -722,7 +746,7 @@
       .od-title-wrap {
         display: flex;
         align-items: center;
-        gap: 9px;
+        gap: 8px;
         min-width: 0;
         flex: 1;
         flex-wrap: wrap;
@@ -730,16 +754,27 @@
       .od-title {
         font-size: 14.5px;
         font-weight: 700;
-        color: #f6f8fd;
+        color: #f7f9fd;
         letter-spacing: 0.01em;
+        white-space: nowrap;
+      }
+      .od-ver-pill {
+        font-size: 10px;
+        font-weight: 700;
+        color: #d8be70;
+        background: rgba(242, 201, 76, 0.11);
+        border: 1px solid rgba(242, 201, 76, 0.28);
+        padding: 1px 6px;
+        border-radius: 5px;
+        letter-spacing: 0.02em;
         white-space: nowrap;
       }
       .od-role-pill {
         font-size: 11px;
         font-weight: 500;
-        color: #a9b7d2;
-        background: #1a2234;
-        border: 1px solid #2b364d;
+        color: #a6b0c3;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.10);
         padding: 2px 9px;
         border-radius: 999px;
         white-space: nowrap;
@@ -748,9 +783,9 @@
         text-overflow: ellipsis;
       }
       .od-role-pill.is-ready {
-        color: #dce7fc;
-        border-color: #3a4c6e;
-        background: #1e283e;
+        color: #e4eaf6;
+        border-color: rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08);
       }
 
       /* ─── 左右双栏工作区 ─── */
@@ -761,42 +796,42 @@
         overflow: hidden;
       }
 
-      /* ─── 左栏：276px 固定控制区 ─── */
+      /* ─── 左栏：286px 紧凑控制区 ─── */
       .od-sidebar {
-        width: 276px;
+        width: 286px;
         flex-shrink: 0;
-        background: #131825;
-        border-right: 1px solid #212b3f;
-        padding: 10px 12px;
+        background: #14171e;
+        border-right: 1px solid rgba(255, 255, 255, 0.07);
+        padding: 11px 12px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 9px;
         overflow-y: auto;
       }
       .od-sidebar::-webkit-scrollbar { width: 5px; }
       .od-sidebar::-webkit-scrollbar-track { background: transparent; }
-      .od-sidebar::-webkit-scrollbar-thumb { background: #29344b; border-radius: 999px; }
+      .od-sidebar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 999px; }
 
       /* 2x2 紧凑数据摘要卡 */
       .od-summary-grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 7px;
+        gap: 6px;
         flex-shrink: 0;
       }
       .od-stat-cell {
-        background: #0f1420;
-        border: 1px solid #232d42;
+        background: #0f1117;
+        border: 1px solid rgba(255, 255, 255, 0.07);
         border-radius: 9px;
         padding: 6px 9px;
         display: flex;
         flex-direction: column;
-        gap: 2px;
+        gap: 1px;
         min-width: 0;
       }
       .od-stat-label {
         font-size: 10.5px;
-        color: #8f9fba;
+        color: #8f98ab;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -804,7 +839,7 @@
       .od-stat-value {
         font-size: 15px;
         font-weight: 700;
-        color: #f3f7ff;
+        color: #f4f7fc;
         line-height: 1.25;
         font-variant-numeric: tabular-nums;
         display: flex;
@@ -815,27 +850,27 @@
       .od-stat-unit {
         font-size: 10.5px;
         font-weight: 500;
-        color: #8f9fba;
+        color: #8f98ab;
       }
       .od-stat-sub {
         font-size: 10px;
-        color: #7c8da8;
+        color: #778094;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .od-stat-s { color: #ffd666; }
-      .od-stat-a { color: #d3a6ff; }
-      .od-stat-sep { color: #566480; font-size: 12px; font-weight: 500; }
-      .od-stat-amber { color: #ffc56b; }
-      .od-stat-cyan { color: #72dbff; }
-      .od-stat-muted { color: #647491; }
+      .od-stat-s { color: #f6cf5b; }
+      .od-stat-a { color: #c89eff; }
+      .od-stat-sep { color: #596070; font-size: 12px; font-weight: 500; }
+      .od-stat-amber { color: #ffb95c; }
+      .od-stat-cyan { color: #67d3fa; }
+      .od-stat-muted { color: #626a7b; }
 
       /* 垂直两阶段进度追踪器 */
       .od-pipeline-card {
         flex-shrink: 0;
-        background: #0f1420;
-        border: 1px solid #232d42;
+        background: #0f1117;
+        border: 1px solid rgba(255, 255, 255, 0.07);
         border-radius: 10px;
         padding: 8px 10px;
         display: flex;
@@ -849,13 +884,13 @@
         gap: 6px;
         font-size: 11px;
         font-weight: 700;
-        color: #b7c5de;
+        color: #bcc4d4;
         letter-spacing: 0.02em;
       }
       .od-pipeline-pct {
         font-size: 11px;
         font-weight: 700;
-        color: #f4cc58;
+        color: #f3cc58;
         font-variant-numeric: tabular-nums;
       }
       .od-stage-list {
@@ -868,7 +903,7 @@
         align-items: flex-start;
         gap: 9px;
         position: relative;
-        padding-bottom: 7px;
+        padding-bottom: 6px;
       }
       .od-stage-item:last-child {
         padding-bottom: 0;
@@ -881,13 +916,13 @@
         align-self: stretch;
       }
       .od-stage-dot {
-        width: 20px;
-        height: 20px;
+        width: 19px;
+        height: 19px;
         border-radius: 50%;
-        background: #1a2234;
-        border: 1px solid #33405c;
-        color: #8c9cb8;
-        font-size: 10.5px;
+        background: #1a1e28;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #8f98ab;
+        font-size: 10px;
         font-weight: 700;
         display: inline-flex;
         align-items: center;
@@ -898,31 +933,31 @@
       .od-stage-line {
         width: 1.5px;
         flex: 1 1 auto;
-        min-height: 10px;
+        min-height: 9px;
         margin-top: 3px;
-        background: #253047;
+        background: rgba(255, 255, 255, 0.10);
       }
       .od-stage-item.is-done .od-stage-line {
-        background: rgba(56, 178, 122, 0.55);
+        background: rgba(82, 214, 154, 0.55);
       }
       .od-stage-item.is-active .od-stage-dot {
-        background: rgba(229, 185, 61, 0.16);
-        border-color: #e5b93d;
-        color: #f4cc58;
+        background: rgba(242, 201, 76, 0.16);
+        border-color: #f2c94c;
+        color: #f5d36d;
       }
       .od-stage-item.is-done .od-stage-dot {
-        background: rgba(52, 183, 122, 0.18);
-        border-color: rgba(52, 183, 122, 0.65);
-        color: #77e6b2;
+        background: rgba(82, 214, 154, 0.16);
+        border-color: rgba(82, 214, 154, 0.65);
+        color: #6fe3ad;
       }
       .od-stage-item.is-stopped .od-stage-dot {
-        background: rgba(235, 165, 65, 0.16);
-        border-color: rgba(235, 165, 65, 0.58);
+        background: rgba(245, 174, 74, 0.16);
+        border-color: rgba(245, 174, 74, 0.58);
         color: #ffc870;
       }
       .od-stage-item.is-error .od-stage-dot {
-        background: rgba(224, 82, 99, 0.18);
-        border-color: rgba(224, 82, 99, 0.65);
+        background: rgba(235, 92, 108, 0.18);
+        border-color: rgba(235, 92, 108, 0.65);
         color: #ff94a0;
       }
       .od-stage-body {
@@ -936,31 +971,31 @@
       .od-stage-name {
         font-size: 11.5px;
         font-weight: 700;
-        color: #dce5f7;
+        color: #e4eaf6;
         line-height: 1.3;
       }
       .od-stage-item.is-pending .od-stage-name {
-        color: #9baac4;
+        color: #9ba3b4;
         font-weight: 600;
       }
       .od-stage-detail {
         font-size: 10.5px;
-        color: #8b9bb6;
+        color: #8891a5;
         line-height: 1.35;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
       .od-stage-item.is-active .od-stage-detail {
-        color: #f4d67c;
+        color: #f5d87e;
       }
       .od-stage-item.is-done .od-stage-detail {
-        color: #82e3b4;
+        color: #7ee3b4;
       }
 
       .od-progress-wrap {
-        height: 5px;
-        background: #1b2335;
+        height: 4px;
+        background: rgba(255, 255, 255, 0.08);
         border-radius: 999px;
         overflow: hidden;
         display: none;
@@ -971,26 +1006,26 @@
       .od-progress-bar {
         height: 100%;
         width: 0%;
-        background: linear-gradient(90deg, #e5b93d 0%, #6ee0a6 100%);
+        background: linear-gradient(90deg, #f2c94c 0%, #52d69a 100%);
         border-radius: 999px;
         transition: width 0.2s ease;
       }
 
-      /* ─── 顺序接力主操作按钮区（按钮 1 与按钮 2 同等重要等级） ─── */
+      /* ─── 无打断 1→2 接力主操作区 + 底部双列次级操作行 ─── */
       .od-action-stack {
         flex-shrink: 0;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 7px;
       }
       .od-relay-btn {
         width: 100%;
-        min-height: 40px;
+        min-height: 42px;
         padding: 7px 11px;
         border-radius: 10px;
-        border: 1px solid #354361;
-        background-color: #1c2437;
-        color: #e6eefc;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background-color: #1c202a;
+        color: #edf1f8;
         font-size: 13px;
         font-weight: 700;
         cursor: pointer;
@@ -1001,23 +1036,23 @@
         transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
       }
       .od-relay-btn:hover:not(:disabled) {
-        background-color: #253049;
-        border-color: #4d6087;
+        background-color: #242936;
+        border-color: rgba(255, 255, 255, 0.22);
       }
       .od-relay-btn:disabled {
         opacity: 0.44;
         cursor: not-allowed;
-        background-color: #161c2b;
-        border-color: #273147;
-        color: #8e9db8;
+        background-color: #161922;
+        border-color: rgba(255, 255, 255, 0.07);
+        color: #8c94a6;
       }
       .od-relay-num {
         width: 22px;
         height: 22px;
         border-radius: 6px;
-        background-color: #26314a;
-        border: 1px solid #3e4e70;
-        color: #c7d4eb;
+        background-color: rgba(255, 255, 255, 0.07);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #d2d8e5;
         font-size: 12px;
         font-weight: 800;
         display: inline-flex;
@@ -1036,7 +1071,7 @@
       .od-relay-main {
         font-size: 13px;
         font-weight: 700;
-        line-height: 1.2;
+        line-height: 1.22;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -1057,55 +1092,55 @@
         opacity: 0.9;
       }
 
-      /* 激活态主焦点（金色高对比主按钮） */
+      /* 激活态主焦点（绝区零标志金黄高对比主按钮） */
       .od-relay-btn.is-primary {
-        background-color: #e5b93d;
-        border-color: #f5d36d;
-        color: #111520;
-        box-shadow: 0 4px 14px rgba(229, 185, 61, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+        background: linear-gradient(180deg, #f5d365 0%, #e7ba3c 100%);
+        border-color: #fae18c;
+        color: #13151a;
+        box-shadow: 0 5px 16px rgba(231, 186, 60, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.4);
       }
       .od-relay-btn.is-primary:hover:not(:disabled) {
-        background-color: #f0c74f;
-        border-color: #fbe192;
+        background: linear-gradient(180deg, #f9dc7a 0%, #efc449 100%);
+        border-color: #fde9a4;
       }
       .od-relay-btn.is-primary .od-relay-num {
-        background-color: rgba(17, 21, 32, 0.16);
-        border-color: rgba(17, 21, 32, 0.28);
-        color: #111520;
+        background-color: rgba(19, 21, 26, 0.16);
+        border-color: rgba(19, 21, 26, 0.28);
+        color: #13151a;
       }
       .od-relay-btn.is-primary .od-relay-sub {
-        color: #2c2410;
+        color: #2b2410;
         opacity: 0.92;
       }
 
       /* 完成退位次级态（按钮 1 完成后让出视觉焦点给按钮 2） */
       .od-relay-btn.is-done {
-        background-color: #192233;
-        border-color: #2e453e;
-        color: #d7e3f7;
+        background-color: #181d26;
+        border-color: rgba(82, 214, 154, 0.30);
+        color: #dde4f2;
       }
       .od-relay-btn.is-done:hover:not(:disabled) {
-        background-color: #212d42;
-        border-color: #416358;
+        background-color: #202633;
+        border-color: rgba(82, 214, 154, 0.50);
       }
       .od-relay-btn.is-done .od-relay-num {
-        background-color: rgba(52, 183, 122, 0.18);
-        border-color: rgba(52, 183, 122, 0.56);
-        color: #77e6b2;
+        background-color: rgba(82, 214, 154, 0.16);
+        border-color: rgba(82, 214, 154, 0.52);
+        color: #6fe3ad;
       }
       .od-relay-btn.is-done .od-relay-sub {
-        color: #8ea3c2;
+        color: #8f9bb0;
       }
 
-      /* 已复制确认态（按钮 2 复制后的清晰反馈，仍保持高可见且可重复点击） */
+      /* 已复制确认态（按钮 2 复制后的清晰反馈） */
       .od-relay-btn.is-copied {
-        background-color: #143628;
+        background-color: #133124;
         border-color: #2f7d5b;
-        color: #b7f5d6;
+        color: #baf5d8;
         box-shadow: 0 3px 12px rgba(47, 125, 91, 0.22);
       }
       .od-relay-btn.is-copied:hover:not(:disabled) {
-        background-color: #1a4533;
+        background-color: #19402f;
         border-color: #3d9e74;
       }
       .od-relay-btn.is-copied .od-relay-num {
@@ -1117,20 +1152,27 @@
         color: #8cdbb4;
       }
 
-      /* 采集中危险停止态（与按钮 1 同尺寸替换） */
+      /* 采集中危险停止态 */
       .od-relay-btn.is-danger {
-        background-color: #562129;
-        border-color: #9c3b49;
-        color: #ffd0d6;
+        background-color: #541f27;
+        border-color: #9e3a48;
+        color: #ffd2d8;
       }
       .od-relay-btn.is-danger:hover:not(:disabled) {
-        background-color: #6b2933;
-        border-color: #bd495a;
+        background-color: #692731;
+        border-color: #bf4859;
       }
       .od-relay-btn.is-danger .od-relay-num {
         background-color: rgba(255, 197, 204, 0.14);
         border-color: rgba(255, 197, 204, 0.36);
-        color: #ffd0d6;
+        color: #ffd2d8;
+      }
+
+      /* 双列次级辅助操作行 */
+      .od-aux-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
       }
 
       /* 辅助操作按钮 */
@@ -1138,12 +1180,12 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 6px;
-        background-color: #1c2437;
-        color: #dce6f8;
-        border: 1px solid #323f5c;
+        gap: 5px;
+        background-color: #1c202b;
+        color: #dde4f2;
+        border: 1px solid rgba(255, 255, 255, 0.11);
         border-radius: 8px;
-        padding: 6px 11px;
+        padding: 6px 10px;
         font-size: 11.5px;
         font-weight: 600;
         line-height: 1.2;
@@ -1152,8 +1194,8 @@
         transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
       }
       .od-btn:hover:not(:disabled) {
-        background-color: #26314a;
-        border-color: #4b5e85;
+        background-color: #252b39;
+        border-color: rgba(255, 255, 255, 0.22);
       }
       .od-btn:disabled {
         opacity: 0.4;
@@ -1161,25 +1203,32 @@
       }
       .od-btn-ghost {
         background-color: transparent;
-        border-color: #2b364d;
-        color: #a8b6d0;
+        border-color: rgba(255, 255, 255, 0.11);
+        color: #adb6c8;
       }
       .od-btn-ghost:hover:not(:disabled) {
-        background-color: #1c2436;
-        color: #eef3fc;
-        border-color: #415175;
+        background-color: rgba(255, 255, 255, 0.07);
+        color: #f4f7fc;
+        border-color: rgba(255, 255, 255, 0.20);
       }
-      .od-btn-aux-full {
+      .od-btn-aux-half {
         width: 100%;
-        height: 29px;
-        background-color: #161d2c;
-        border-color: #2a354d;
-        color: #b7c5df;
+        height: 30px;
+        padding: 0 7px;
+        font-size: 11px;
+        background-color: #171b24;
+        border-color: rgba(255, 255, 255, 0.09);
+        color: #b7c0d2;
+        overflow: hidden;
       }
-      .od-btn-aux-full:hover:not(:disabled) {
-        background-color: #1e273c;
-        border-color: #405175;
-        color: #eef3fc;
+      .od-btn-aux-half span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .od-btn-aux-half:hover:not(:disabled) {
+        background-color: #202634;
+        border-color: rgba(255, 255, 255, 0.18);
+        color: #f1f4fa;
       }
 
       /* 左栏底部紧凑语义状态提示区 */
@@ -1191,9 +1240,10 @@
         gap: 7px;
         padding: 8px 10px;
         border-radius: 9px;
-        border: 1px solid #263148;
-        background: #101521;
-        color: #b8c6df;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-left: 3px solid #6b768f;
+        background: #0f1218;
+        color: #b7c0d2;
         font-size: 11px;
         line-height: 1.48;
       }
@@ -1201,7 +1251,7 @@
         flex-shrink: 0;
         margin-top: 1px;
         display: inline-flex;
-        color: #889bc0;
+        color: #8f9bb2;
       }
       #od-zzz-status .od-status-text {
         flex: 1;
@@ -1209,27 +1259,31 @@
         word-break: break-word;
       }
       #od-zzz-status.is-working {
-        background: #152136;
-        border-color: #324c78;
-        color: #dbe8ff;
+        background: rgba(34, 62, 108, 0.24);
+        border-color: rgba(107, 182, 255, 0.28);
+        border-left-color: #6bb6ff;
+        color: #dbe9ff;
       }
-      #od-zzz-status.is-working .od-status-icon { color: #7db4ff; }
+      #od-zzz-status.is-working .od-status-icon { color: #7dbbff; }
       #od-zzz-status.is-success {
-        background: #10261d;
-        border-color: #245e45;
-        color: #a8edc9;
+        background: rgba(24, 72, 50, 0.26);
+        border-color: rgba(82, 214, 154, 0.30);
+        border-left-color: #52d69a;
+        color: #b3f0d0;
       }
-      #od-zzz-status.is-success .od-status-icon { color: #6fe3a8; }
+      #od-zzz-status.is-success .od-status-icon { color: #68e0a7; }
       #od-zzz-status.is-warn {
-        background: #2c2111;
-        border-color: #6b4e21;
-        color: #ffd38a;
+        background: rgba(92, 62, 20, 0.26);
+        border-color: rgba(245, 184, 85, 0.34);
+        border-left-color: #f4b855;
+        color: #ffd794;
       }
       #od-zzz-status.is-warn .od-status-icon { color: #f4b855; }
       #od-zzz-status.is-error {
-        background: #2c151b;
-        border-color: #6f2d38;
-        color: #ffc2ca;
+        background: rgba(98, 30, 40, 0.28);
+        border-color: rgba(242, 106, 122, 0.36);
+        border-left-color: #f26a7a;
+        color: #ffc5cc;
       }
       #od-zzz-status.is-error .od-status-icon { color: #ff8a97; }
 
@@ -1238,7 +1292,7 @@
         flex: 1 1 auto;
         min-width: 0;
         min-height: 0;
-        background: #0e121c;
+        background: #0f1116;
         padding: 12px 14px;
         display: flex;
         flex-direction: column;
@@ -1259,7 +1313,7 @@
         min-width: 0;
       }
       .od-preview-icon {
-        color: #8ca0c4;
+        color: #939db2;
         display: inline-flex;
         align-items: center;
         flex-shrink: 0;
@@ -1267,7 +1321,7 @@
       .od-preview-title {
         font-size: 12.5px;
         font-weight: 700;
-        color: #dce5f7;
+        color: #e4eaf6;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -1275,9 +1329,9 @@
       .od-readonly-tag {
         font-size: 10.5px;
         font-weight: 600;
-        color: #8f9fba;
-        background: #171e2f;
-        border: 1px solid #28344c;
+        color: #96a0b4;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.10);
         border-radius: 999px;
         padding: 2px 9px;
         white-space: nowrap;
@@ -1285,14 +1339,14 @@
         font-variant-numeric: tabular-nums;
       }
       .od-readonly-tag.is-probing {
-        color: #f8d468;
-        background: rgba(229, 185, 61, 0.14);
-        border-color: rgba(229, 185, 61, 0.45);
+        color: #f6d365;
+        background: rgba(242, 201, 76, 0.14);
+        border-color: rgba(242, 201, 76, 0.45);
       }
       .od-readonly-tag.is-complete {
-        color: #7be8b3;
-        background: rgba(52, 183, 122, 0.14);
-        border-color: rgba(52, 183, 122, 0.45);
+        color: #74e6b1;
+        background: rgba(82, 214, 154, 0.14);
+        border-color: rgba(82, 214, 154, 0.42);
       }
 
       .od-preview-toolbar {
@@ -1307,9 +1361,9 @@
         flex-wrap: wrap;
       }
       .od-pill {
-        background: #161d2d;
-        color: #9baac5;
-        border: 1px solid #283349;
+        background: #171a22;
+        color: #9ca5b8;
+        border: 1px solid rgba(255, 255, 255, 0.08);
         border-radius: 999px;
         padding: 3px 10px;
         font-size: 11px;
@@ -1320,14 +1374,14 @@
         transition: background-color 0.13s ease, color 0.13s ease, border-color 0.13s ease;
       }
       .od-pill:hover {
-        color: #eef3fc;
-        border-color: #425375;
-        background: #1e273c;
+        color: #f1f4fa;
+        border-color: rgba(255, 255, 255, 0.20);
+        background: #1f2430;
       }
       .od-pill.active {
-        background: rgba(229, 185, 61, 0.16);
-        color: #f8d468;
-        border-color: rgba(229, 185, 61, 0.56);
+        background: rgba(242, 201, 76, 0.16);
+        color: #f7d66b;
+        border-color: rgba(242, 201, 76, 0.56);
         font-weight: 700;
       }
 
@@ -1345,24 +1399,31 @@
       }
       .od-search-icon {
         position: absolute;
-        left: 9px;
-        color: #7c8ca8;
+        left: 10px;
+        color: #7c8599;
         pointer-events: none;
         display: inline-flex;
       }
       .od-input {
         width: 100%;
-        background: #0a0e16;
-        color: #eef3fc;
-        border: 1px solid #273248;
+        height: 31px;
+        background: #0b0d12;
+        color: #f1f4fa;
+        border: 1px solid rgba(255, 255, 255, 0.10);
         border-radius: 8px;
-        padding: 6px 28px 6px 30px;
+        padding: 0 28px 0 30px;
         font-size: 12px;
         outline: none;
-        transition: border-color 0.14s ease;
+        transition: border-color 0.14s ease, background-color 0.14s ease;
       }
-      .od-input::placeholder { color: #71819e; }
-      .od-input:focus { border-color: #dca928; }
+      .od-input::placeholder { color: #6e778b; }
+      .od-input:focus {
+        border-color: rgba(242, 201, 76, 0.65);
+        background: #0e1017;
+      }
+      #od-sort-btn {
+        height: 31px;
+      }
       .od-search-clear {
         position: absolute;
         right: 6px;
@@ -1371,7 +1432,7 @@
         border: none;
         border-radius: 50%;
         background: transparent;
-        color: #8c9cb8;
+        color: #8c95a8;
         cursor: pointer;
         display: none;
         align-items: center;
@@ -1380,8 +1441,8 @@
       }
       .od-search-clear.show { display: inline-flex; }
       .od-search-clear:hover {
-        background: #232d42;
-        color: #eef3fc;
+        background: rgba(255, 255, 255, 0.10);
+        color: #f1f4fa;
       }
 
       /* ─── 代理人卡片列表（全高独立滚动） ─── */
@@ -1389,18 +1450,18 @@
         flex: 1 1 auto;
         min-height: 0;
         overflow-y: auto;
-        border: 1px solid #1f283b;
+        border: 1px solid rgba(255, 255, 255, 0.07);
         border-radius: 10px;
         padding: 7px;
-        background: #0b0f18;
+        background: #0b0d12;
         display: flex;
         flex-direction: column;
         gap: 6px;
       }
       #od-zzz-list::-webkit-scrollbar { width: 6px; }
       #od-zzz-list::-webkit-scrollbar-track { background: transparent; }
-      #od-zzz-list::-webkit-scrollbar-thumb { background: #2b364d; border-radius: 999px; }
-      #od-zzz-list::-webkit-scrollbar-thumb:hover { background: #3e4e70; }
+      #od-zzz-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 999px; }
+      #od-zzz-list::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.24); }
 
       .od-empty-state {
         flex: 1;
@@ -1409,7 +1470,7 @@
         align-items: center;
         justify-content: center;
         gap: 8px;
-        color: #8a9ab6;
+        color: #8d96aa;
         padding: 32px 20px;
         text-align: center;
       }
@@ -1417,9 +1478,9 @@
         width: 40px;
         height: 40px;
         border-radius: 12px;
-        background: #141b2a;
-        border: 1px solid #253149;
-        color: #8ca0c4;
+        background: #151821;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        color: #939db2;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -1427,38 +1488,38 @@
       .od-empty-title {
         font-size: 13px;
         font-weight: 700;
-        color: #c8d5ec;
+        color: #d4dce9;
       }
       .od-empty-sub {
         font-size: 11.5px;
-        color: #8293b0;
+        color: #858fa3;
         max-width: 340px;
         line-height: 1.55;
       }
 
       .od-av-card {
-        background: #151c2b;
-        border: 1px solid #232e44;
-        border-left: 3px solid #596987;
+        background: #161921;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        border-left: 3px solid #596378;
         border-radius: 9px;
-        padding: 8px 10px;
+        padding: 8px 11px;
         display: flex;
         flex-direction: column;
         gap: 6px;
         transition: background-color 0.13s ease, border-color 0.13s ease, box-shadow 0.13s ease;
       }
       .od-av-card:hover {
-        background: #1a2335;
-        border-color: #32415e;
+        background: #1c202a;
+        border-color: rgba(255, 255, 255, 0.15);
       }
-      .od-av-card.is-s { border-left-color: #e5b93d; }
-      .od-av-card.is-a { border-left-color: #a875f5; }
+      .od-av-card.is-s { border-left-color: #f2c94c; }
+      .od-av-card.is-a { border-left-color: #b182ff; }
       .od-extra-tools, .od-extra-choice {
         display: flex;
         align-items: center;
         gap: 6px;
         font-size: 12px;
-        color: #c5d3eb;
+        color: #c8d1e2;
       }
       .od-extra-tools { flex-wrap: wrap; }
       .od-extra-tools[hidden] { display: none; }
@@ -1466,17 +1527,17 @@
       .od-extra-choice { cursor: pointer; white-space: nowrap; }
       .od-extra-choice input {
         appearance: auto;
-        accent-color: #f8d468;
-        width: 16px;
-        height: 16px;
+        accent-color: #f3cc58;
+        width: 15px;
+        height: 15px;
         margin: 0;
         cursor: pointer;
       }
-      .od-extra-choice:has(input:checked) { color: #f8d468; }
+      .od-extra-choice:has(input:checked) { color: #f5d36d; }
       .od-av-card.is-probing {
-        background: #1c2438;
-        border-color: rgba(229, 185, 61, 0.72);
-        box-shadow: 0 0 0 1px rgba(229, 185, 61, 0.24);
+        background: #1f232e;
+        border-color: rgba(242, 201, 76, 0.72);
+        box-shadow: 0 0 0 1px rgba(242, 201, 76, 0.24);
       }
 
       .od-av-row1 {
@@ -1495,7 +1556,7 @@
       .od-av-name {
         font-weight: 700;
         font-size: 13px;
-        color: #f3f7ff;
+        color: #f5f7fc;
         white-space: nowrap;
       }
       .od-av-right {
@@ -1517,12 +1578,24 @@
         white-space: nowrap;
         font-variant-numeric: tabular-nums;
       }
-      .od-b-s { background: #3d2f0f; color: #ffd86b; border: 1px solid #8c6a1b; }
-      .od-b-a { background: #2c1d42; color: #dab8ff; border: 1px solid #67439c; }
+      .od-b-s { background: rgba(242, 201, 76, 0.16); color: #f9d870; border: 1px solid rgba(242, 201, 76, 0.44); }
+      .od-b-a { background: rgba(177, 130, 255, 0.15); color: #d8b8ff; border: 1px solid rgba(177, 130, 255, 0.42); }
       .od-b-meta {
-        background: #1c2436;
-        color: #c2cfe6;
-        border: 1px solid #2e3b55;
+        background: rgba(255, 255, 255, 0.05);
+        color: #c2cadb;
+        border: 1px solid rgba(255, 255, 255, 0.10);
+        font-weight: 600;
+      }
+      .od-b-builtin {
+        background: rgba(255, 255, 255, 0.03);
+        color: #8c96aa;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        font-weight: 500;
+      }
+      .od-b-rec {
+        background: rgba(103, 211, 250, 0.11);
+        color: #7cd8fb;
+        border: 1px solid rgba(103, 211, 250, 0.30);
         font-weight: 600;
       }
       .od-el-dot {
@@ -1532,31 +1605,31 @@
         flex-shrink: 0;
       }
       .od-b-rank {
-        background: #20283b;
-        color: #b4c2dc;
-        border: 1px solid #303c56;
+        background: rgba(255, 255, 255, 0.05);
+        color: #b4bdcf;
+        border: 1px solid rgba(255, 255, 255, 0.09);
         font-weight: 600;
       }
       .od-b-rank-max {
-        background: #2a2242;
-        color: #d7c2ff;
-        border: 1px solid #59468f;
+        background: rgba(177, 130, 255, 0.16);
+        color: #dec7ff;
+        border: 1px solid rgba(177, 130, 255, 0.42);
       }
-      .od-b-lv-max { background: #123326; color: #7be8b3; border: 1px solid #236148; }
-      .od-b-lv-cap { background: #3d2810; color: #ffc46b; border: 1px solid #80541e; }
-      .od-b-lv-mid { background: #162942; color: #8ec5ff; border: 1px solid #2b4d7a; }
-      .od-b-locked { background: #202635; color: #96a4bf; border: 1px solid #323c52; font-weight: 600; }
-      .od-b-core-max { background: #123326; color: #7be8b3; border: 1px solid #236148; }
-      .od-b-core-mid { background: #362614; color: #f5be78; border: 1px solid #6e4c23; }
+      .od-b-lv-max { background: rgba(82, 214, 154, 0.13); color: #7ae5b3; border: 1px solid rgba(82, 214, 154, 0.34); }
+      .od-b-lv-cap { background: rgba(245, 174, 74, 0.15); color: #ffc670; border: 1px solid rgba(245, 174, 74, 0.38); }
+      .od-b-lv-mid { background: rgba(107, 182, 255, 0.14); color: #94cbff; border: 1px solid rgba(107, 182, 255, 0.34); }
+      .od-b-locked { background: rgba(255, 255, 255, 0.05); color: #96a0b4; border: 1px solid rgba(255, 255, 255, 0.10); font-weight: 600; }
+      .od-b-core-max { background: rgba(82, 214, 154, 0.13); color: #7ae5b3; border: 1px solid rgba(82, 214, 154, 0.34); }
+      .od-b-core-mid { background: rgba(245, 174, 74, 0.14); color: #f6c077; border: 1px solid rgba(245, 174, 74, 0.34); }
       .od-b-probing {
-        background: rgba(229, 185, 61, 0.2);
+        background: rgba(242, 201, 76, 0.2);
         color: #ffde7a;
-        border: 1px solid rgba(229, 185, 61, 0.72);
+        border: 1px solid rgba(242, 201, 76, 0.72);
       }
       .od-b-probed {
-        background: rgba(34, 138, 92, 0.2);
+        background: rgba(82, 214, 154, 0.16);
         color: #7ee8b6;
-        border: 1px solid rgba(56, 178, 122, 0.52);
+        border: 1px solid rgba(82, 214, 154, 0.48);
       }
 
       .od-av-row2 {
@@ -1580,21 +1653,21 @@
         min-width: 36px;
         gap: 3px;
         padding: 1px 5px;
-        border-radius: 4px;
-        background: #101624;
-        border: 1px solid #263147;
+        border-radius: 5px;
+        background: #101218;
+        border: 1px solid rgba(255, 255, 255, 0.08);
         font-size: 10.5px;
         line-height: 1.45;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
       }
-      .od-skill-k { color: #8798b6; font-weight: 500; }
-      .od-skill-v { color: #dce6f8; font-weight: 700; }
+      .od-skill-k { color: #858fa4; font-weight: 500; }
+      .od-skill-v { color: #e2e8f5; font-weight: 700; }
       .od-skill-chip.is-high {
-        border-color: #2f5448;
-        background: #11241e;
+        border-color: rgba(82, 214, 154, 0.30);
+        background: rgba(82, 214, 154, 0.08);
       }
-      .od-skill-chip.is-high .od-skill-v { color: #8be6bc; }
+      .od-skill-chip.is-high .od-skill-v { color: #85e6b9; }
 
       .od-wp-line {
         display: inline-flex;
@@ -1609,21 +1682,21 @@
         display: inline-flex;
         align-items: center;
         padding: 1px 6px;
-        border-radius: 4px;
+        border-radius: 5px;
         font-size: 10.5px;
         font-weight: 700;
         white-space: nowrap;
       }
-      .od-wp-tag-eq-max { background: #133427; color: #7be8b3; border: 1px solid #24634a; }
-      .od-wp-tag-eq-low { background: #3a2811; color: #ffc870; border: 1px solid #7a531f; }
-      .od-wp-tag-bag { background: #112e3d; color: #72dbff; border: 1px solid #1f5d7a; }
-      .od-wp-tag-miss { background: #212736; color: #9aa8c4; border: 1px solid #343e54; }
+      .od-wp-tag-eq-max { background: rgba(82, 214, 154, 0.13); color: #7be8b3; border: 1px solid rgba(82, 214, 154, 0.34); }
+      .od-wp-tag-eq-low { background: rgba(245, 174, 74, 0.15); color: #ffc870; border: 1px solid rgba(245, 174, 74, 0.36); }
+      .od-wp-tag-bag { background: rgba(103, 211, 250, 0.13); color: #72dbff; border: 1px solid rgba(103, 211, 250, 0.34); }
+      .od-wp-tag-miss { background: rgba(255, 255, 255, 0.05); color: #9ca5b8; border: 1px solid rgba(255, 255, 255, 0.10); }
       .od-wp-detail {
-        color: #c3cfe5;
+        color: #c8d1e2;
         font-variant-numeric: tabular-nums;
       }
       .od-wp-extra {
-        color: #8d9cb8;
+        color: #8b94a8;
       }
 
       /* ─── 窄屏自动回退为上下结构 ─── */
@@ -1641,7 +1714,7 @@
         .od-sidebar {
           width: 100%;
           border-right: none;
-          border-bottom: 1px solid #212b3f;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
           overflow-y: visible;
         }
         .od-main {
@@ -1651,7 +1724,7 @@
       }
 
       @media (prefers-reduced-motion: reduce) {
-        .od-spin { animation: none; }
+        .od-spin, #od-zzz-fab.is-running .od-fab-dot { animation: none; }
         #od-zzz-fab, .od-btn, .od-relay-btn, .od-pill, .od-av-card, .od-progress-bar { transition: none; }
       }
     `;
@@ -1660,7 +1733,7 @@
     const fab = document.createElement('button');
     fab.id = 'od-zzz-fab';
     fab.type = 'button';
-    fab.innerHTML = `${ICONS.logo}<span>采集至 OneDragon</span>`;
+    fab.innerHTML = `<span class="od-fab-dot" aria-hidden="true"></span>${ICONS.logo}<span id="od-fab-label">采集至 OneDragon</span>`;
     document.body.appendChild(fab);
 
     const panel = document.createElement('div');
@@ -1672,9 +1745,10 @@
         <span class="od-brand-icon">${ICONS.logo}</span>
         <div class="od-title-wrap">
           <span class="od-title">OneDragon 养成快照采集器</span>
+          <span class="od-ver-pill">v0.6.0</span>
           <span class="od-role-pill" id="od-role-pill">未读取账号</span>
         </div>
-        <button class="od-btn od-btn-ghost" type="button" id="od-close-btn">${ICONS.close}<span>收起</span></button>
+        <button class="od-btn od-btn-ghost" type="button" id="od-close-btn" title="收起面板 (Esc)">${ICONS.close}<span>收起</span></button>
       </div>
 
       <div class="od-workspace">
@@ -1688,17 +1762,17 @@
             <div class="od-stat-cell">
               <span class="od-stat-label">S / A 级分布</span>
               <span class="od-stat-value" id="od-stat-rarity"><span class="od-stat-muted">--</span></span>
-              <span class="od-stat-sub">按已拥有统计</span>
+              <span class="od-stat-sub">已拥有统计</span>
             </div>
             <div class="od-stat-cell">
-              <span class="od-stat-label">已持有专属音擎</span>
+              <span class="od-stat-label">专属音擎</span>
               <span class="od-stat-value" id="od-stat-sig"><span class="od-stat-muted">--</span></span>
               <span class="od-stat-sub" id="od-stat-sig-sub">含仓库未装备</span>
             </div>
             <div class="od-stat-cell">
               <span class="od-stat-label">未满级代理人</span>
               <span class="od-stat-value" id="od-stat-unmax"><span class="od-stat-muted">--</span></span>
-              <span class="od-stat-sub">含核心技与专属音擎</span>
+              <span class="od-stat-sub">含核心与专武</span>
             </div>
           </div>
 
@@ -1751,10 +1825,6 @@
               </span>
             </button>
 
-            <button class="od-btn od-btn-aux-full" type="button" id="od-roster-btn">
-              ${ICONS.database}<span id="od-roster-label">先读名单 / 加选未拥有</span>
-            </button>
-
             <button class="od-relay-btn" type="button" id="od-copy-btn" disabled>
               <span class="od-relay-num" id="od-copy-num">2</span>
               <span class="od-relay-text">
@@ -1764,9 +1834,14 @@
               <span class="od-relay-icon" id="od-copy-icon">${ICONS.copy}</span>
             </button>
 
-            <button class="od-btn od-btn-aux-full" type="button" id="od-download-btn" disabled>
-              ${ICONS.download}<span id="od-download-label">下载 JSON 文件</span>
-            </button>
+            <div class="od-aux-row">
+              <button class="od-btn od-btn-aux-half" type="button" id="od-roster-btn" title="先读取名单并在「未拥有」中手动加选角色">
+                ${ICONS.database}<span id="od-roster-label">先读名单 / 加选</span>
+              </button>
+              <button class="od-btn od-btn-aux-half" type="button" id="od-download-btn" disabled title="导出本地 JSON 文件">
+                ${ICONS.download}<span id="od-download-label">下载 JSON</span>
+              </button>
+            </div>
           </div>
 
           <div id="od-zzz-status" class="is-idle" role="status" aria-live="polite">
@@ -1811,7 +1886,7 @@
             <div class="od-empty-state">
               <span class="od-empty-icon">${ICONS.database}</span>
               <div class="od-empty-title">尚未采集代理人数据</div>
-              <div class="od-empty-sub">点击左侧步骤 1「采集快照数据」直接采集，或点击「先读名单 / 加选未拥有」勾选未拥有及预告代理人后再采集。</div>
+              <div class="od-empty-sub">点击左侧步骤 1「采集快照数据」直接采集，或点击「先读名单 / 加选」勾选未拥有及预告代理人后再采集。</div>
             </div>
           </div>
         </main>
@@ -1819,6 +1894,7 @@
     `;
     document.body.appendChild(panel);
 
+    const fabLabelEl = fab.querySelector('#od-fab-label');
     const statusBar = panel.querySelector('#od-zzz-status');
     const statusIconEl = panel.querySelector('#od-status-icon');
     const statusTextEl = panel.querySelector('#od-status-text');
@@ -2119,13 +2195,21 @@
         progressWrap.classList.add('show');
         progressBar.style.width = `${Math.max(0, Math.min(100, state.progressPct))}%`;
         pipelinePctEl.textContent = state.progressText || `${state.progressPct}%`;
+        fab.classList.add('is-running');
+        fab.classList.remove('is-ready');
+        if (fabLabelEl) fabLabelEl.textContent = `采集中 ${state.progressText || `${state.progressPct}%`}`;
       } else if (state.lastJson) {
         progressWrap.classList.add('show');
         progressBar.style.width = `${Math.max(0, Math.min(100, state.progressPct))}%`;
         pipelinePctEl.textContent = state.lastMeta && state.lastMeta.partial ? `${state.progressPct}% · 部分完成` : '100% · 已完成';
+        fab.classList.remove('is-running');
+        fab.classList.add('is-ready');
+        if (fabLabelEl) fabLabelEl.textContent = state.copiedOnce ? '快照已复制' : '快照已就绪';
       } else {
         progressWrap.classList.remove('show');
         progressBar.style.width = '0%';
+        fab.classList.remove('is-running', 'is-ready');
+        if (fabLabelEl) fabLabelEl.textContent = '采集至 OneDragon';
         if (state.stage1State === 'error' || state.stage2State === 'error') pipelinePctEl.textContent = '异常中断';
         else if (state.stage1State === 'stopped' || state.stage2State === 'stopped') pipelinePctEl.textContent = '已停止';
         else pipelinePctEl.textContent = state.rosterQuery ? '待确认范围' : '待开始';
@@ -2152,7 +2236,7 @@
 
       if (state.running) {
         collectBtn.style.display = 'none';
-        rosterBtn.style.display = 'none';
+        rosterBtn.disabled = true;
         stopBtn.style.display = 'flex';
         stopBtn.disabled = state.abortRequested;
         stopSubEl.textContent = state.abortRequested
@@ -2161,7 +2245,6 @@
       } else {
         stopBtn.style.display = 'none';
         collectBtn.style.display = 'flex';
-        rosterBtn.style.display = 'inline-flex';
         rosterBtn.disabled = false;
         collectBtn.disabled = false;
         collectBtn.classList.remove('is-primary', 'is-done');
@@ -2204,7 +2287,7 @@
           collectLabelEl.textContent = '采集快照数据';
           collectSubEl.textContent = '自动读取练度并采集材料';
           collectIconEl.innerHTML = ICONS.collect;
-          rosterLabelEl.textContent = '先读名单 / 加选未拥有';
+          rosterLabelEl.textContent = '先读名单 / 加选';
         }
       }
 
@@ -2233,9 +2316,10 @@
       }
 
       downloadBtn.disabled = state.running || !hasSnapshot;
-      downloadLabelEl.textContent = (!state.running && hasSnapshot && state.lastMeta)
-        ? `下载 JSON 文件 (${state.lastMeta.kb} KB)`
-        : '下载 JSON 文件';
+      downloadLabelEl.textContent = '下载 JSON';
+      downloadBtn.title = (!state.running && hasSnapshot && state.lastMeta)
+        ? `导出本地 JSON 文件（${state.lastMeta.kb} KB）`
+        : '导出本地 JSON 文件';
 
       syncPipelineUI();
       syncProbeHeaderBadge();
@@ -2336,15 +2420,15 @@
       return filtered;
     }
 
-    function buildProbeBadgeHtml(avatarId) {
+    function buildProbeBadgeHtml(avatarId, catalogMode = isCatalogProbeMode()) {
       if (state.probingAvatarId === avatarId) {
         return `<span class="od-badge od-b-probing">${ICONS.spinnerXs}<span>采集中</span></span>`;
       }
       if (state.probedIds.has(avatarId)) {
         return `<span class="od-badge od-b-probed">${ICONS.checkXs}<span>已采</span></span>`;
       }
-      if (!state.running && state.lastJson && isCatalogProbeMode() && CATALOG_KNOWN_IDS.has(avatarId)) {
-        return '<span class="od-badge od-b-meta">内置映射</span>';
+      if (!state.running && state.lastJson && catalogMode && CATALOG_KNOWN_IDS.has(avatarId)) {
+        return '<span class="od-badge od-b-builtin" title="插件内置静态游戏库已覆盖该角色核心映射与推荐目标">内置映射</span>';
       }
       return '';
     }
@@ -2383,6 +2467,7 @@
         return;
       }
 
+      const catalogMode = isCatalogProbeMode();
       const frag = document.createDocumentFragment();
       for (const av of visible) {
         const card = document.createElement('div');
@@ -2405,6 +2490,12 @@
 
         const rankCls = av.rank >= 6 ? 'od-b-rank-max' : 'od-b-rank';
         const rankHtml = av.unlocked ? `<span class="od-badge ${rankCls}">${av.rank}影</span>` : '';
+        let recBadgeHtml = '';
+        if (av.recommended_skills && Object.keys(av.recommended_skills).length > 0) {
+          const recParts = NORMAL_SKILL_ITEMS.map((item) => `${item.short}${av.recommended_skills[item.type] || 1}`);
+          const recTitle = `${av.recommended_plan_name || '官网推荐方案'}：${recParts.join(' / ')}`;
+          recBadgeHtml = `<span class="od-badge od-b-rec" title="${escapeHtml(recTitle)}">官网推荐</span>`;
+        }
 
         const cap = avatarCapFromPromotes(av.promotes);
         let lvHtml = '';
@@ -2468,14 +2559,19 @@
             </div>
           `;
         } else {
+          const lockedHint = catalogMode
+            ? (CATALOG_KNOWN_IDS.has(av.avatar_id)
+                ? '内置静态库已覆盖核心映射与官网推荐，勾选可实采最新数据'
+                : '未收录的新版本代理人，采集时将自动补采映射与推荐方案')
+            : '勾选后采集核心材料与库存，不会自动加入培养计划';
           wpHtml = `
             <div class="od-wp-line">
-              <span class="od-wp-extra">勾选后采集核心材料与库存，不会自动加入培养计划</span>
+              <span class="od-wp-extra">${lockedHint}</span>
             </div>
           `;
         }
 
-        const probeBadgeHtml = buildProbeBadgeHtml(av.avatar_id);
+        const probeBadgeHtml = buildProbeBadgeHtml(av.avatar_id, catalogMode);
 
         card.innerHTML = `
           <div class="od-av-row1">
@@ -2488,6 +2584,7 @@
               <span class="od-av-name">${escapeHtml(av.name)}</span>
               ${metaHtml}
               ${rankHtml}
+              ${recBadgeHtml}
             </div>
             <div class="od-av-right">
               <span class="od-probe-slot">${probeBadgeHtml}</span>
@@ -2509,6 +2606,13 @@
 
     fab.addEventListener('click', () => panel.classList.toggle('open'));
     panel.querySelector('#od-close-btn').addEventListener('click', () => panel.classList.remove('open'));
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && panel.classList.contains('open')) {
+          panel.classList.remove('open');
+        }
+      });
+    }
 
     searchEl.addEventListener('input', () => {
       searchClearBtn.classList.toggle('show', Boolean(searchEl.value));
@@ -3216,7 +3320,7 @@
           'success'
         );
       } else {
-        setStatus('浏览器限制剪贴板写入，请点击「下载 JSON 文件」导出快照。', 'error');
+        setStatus('浏览器限制剪贴板写入，请点击「下载 JSON」导出快照。', 'error');
       }
     });
 

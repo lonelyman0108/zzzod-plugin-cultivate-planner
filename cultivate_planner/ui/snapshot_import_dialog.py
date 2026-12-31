@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QVBoxLayout,
+)
 from qfluentwidgets import (
     CaptionLabel,
     FluentIcon,
@@ -13,6 +19,7 @@ from qfluentwidgets import (
     PlainTextEdit,
     PushButton,
     SubtitleLabel,
+    qconfig,
 )
 
 from ..core.snapshot import CultivateSnapshot, SnapshotParseError
@@ -34,19 +41,22 @@ class SnapshotImportDialog(MessageBoxBase):
         self.parsed_snapshot: CultivateSnapshot | None = None
         self._last_json: str = (last_json or '').strip()
         self._on_open_guide = on_open_guide
+        self._status_tone: str = 'idle'
+        self._theme_connected: bool = False
 
+        self.viewLayout.setSpacing(10)
         self.viewLayout.addWidget(SubtitleLabel('导入官方养成快照 JSON', self))
 
         tip = CaptionLabel(
-            '在浏览器打开绝区零官方养成指南页（act.mihoyo.com/zzz/gt/character-builder-h/index.html），\n'
-            '在采集器面板完成「采集快照数据」与「复制快照 JSON」后，粘贴至下方或点击「读取剪贴板」。\n'
-            '（纯本地离线解析，不监听端口、不含任何账号 Cookie）',
+            '在浏览器官方养成指南页完成「采集快照数据」与「复制快照 JSON」后，点击「读取剪贴板」或选择本地文件导入。'
+            '纯本地离线解析，不监听端口、不含任何账号 Cookie。',
             self,
         )
         tip.setWordWrap(True)
         self.viewLayout.addWidget(tip)
 
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
         self.paste_btn = PushButton(FluentIcon.PASTE, '读取剪贴板', self)
         self.paste_btn.clicked.connect(self._on_paste_clipboard)
         btn_row.addWidget(self.paste_btn)
@@ -79,13 +89,71 @@ class SnapshotImportDialog(MessageBoxBase):
             else '等待粘贴快照 JSON...'
         )
         self._default_status = default_status
-        self.status_label = CaptionLabel(default_status, self)
+        self._status_box = QFrame(self)
+        self._status_box.setObjectName('snapshotImportStatusBox')
+        sb_lay = QVBoxLayout(self._status_box)
+        sb_lay.setContentsMargins(10, 7, 10, 7)
+        self.status_label = CaptionLabel(default_status, self._status_box)
         self.status_label.setWordWrap(True)
-        self.viewLayout.addWidget(self.status_label)
+        sb_lay.addWidget(self.status_label)
+        self.viewLayout.addWidget(self._status_box)
+        self._apply_status_tone('idle')
+        try:
+            qconfig.themeChanged.connect(self.refresh_theme)
+            self._theme_connected = True
+        except (AttributeError, RuntimeError):
+            self._theme_connected = False
 
         self.yesButton.setText('确认导入')
         self.cancelButton.setText('取消')
-        self.widget.setMinimumWidth(560)
+        self.widget.setMinimumWidth(580)
+
+    def done(self, result: int) -> None:
+        self._disconnect_theme()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._disconnect_theme()
+        super().closeEvent(event)
+
+    def _disconnect_theme(self) -> None:
+        if not self._theme_connected:
+            return
+        self._theme_connected = False
+        try:
+            qconfig.themeChanged.disconnect(self.refresh_theme)
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+
+    def refresh_theme(self) -> None:
+        self._apply_status_tone(self._status_tone)
+
+    def _apply_status_tone(self, tone: str) -> None:
+        self._status_tone = tone
+        pal = get_palette()
+        if tone in ('green', 'red'):
+            spec = pal.tones[tone]
+            self._status_box.setStyleSheet(
+                f'QFrame#snapshotImportStatusBox {{'
+                f' background-color: {spec.bg};'
+                f' border: 1px solid {spec.border};'
+                f' border-radius: 7px;'
+                f'}}'
+            )
+            self.status_label.setStyleSheet(
+                f'color: {spec.text}; font-weight: 600; background: transparent; border: none;'
+            )
+        else:
+            self._status_box.setStyleSheet(
+                f'QFrame#snapshotImportStatusBox {{'
+                f' background-color: {pal.subtle_bg};'
+                f' border: 1px solid {pal.subtle_border};'
+                f' border-radius: 7px;'
+                f'}}'
+            )
+            self.status_label.setStyleSheet(
+                f'color: {pal.text_muted}; background: transparent; border: none;'
+            )
 
     def _on_load_last_snapshot(self) -> None:
         if self._last_json:
@@ -128,10 +196,9 @@ class SnapshotImportDialog(MessageBoxBase):
 
     def _on_text_changed(self) -> None:
         raw = self.json_edit.toPlainText().strip()
-        pal = get_palette()
         if not raw:
             self.parsed_snapshot = None
-            self.status_label.setStyleSheet(f'color: {pal.text_muted};')
+            self._apply_status_tone('idle')
             self.status_label.setText(self._default_status)
             return
         try:
@@ -147,15 +214,14 @@ class SnapshotImportDialog(MessageBoxBase):
             else '未含绳匠昵称'
         )
         unlocked_cnt = sum(1 for a in snap.avatars if a.unlocked)
-        self.status_label.setStyleSheet(f'color: {pal.tones["green"].text}; font-weight: 600;')
+        self._apply_status_tone('green')
         self.status_label.setText(
             f'快照校验通过：{role_txt} · 已拥有代理人 {unlocked_cnt} 位（总计 {len(snap.avatars)} 位）'
             f' · 背包库存 {len(snap.inventory_by_name)} 项 · 核心映射 {len(snap.avatar_materials)} 位'
         )
 
     def _set_error(self, msg: str) -> None:
-        pal = get_palette()
-        self.status_label.setStyleSheet(f'color: {pal.tones["red"].text}; font-weight: 600;')
+        self._apply_status_tone('red')
         self.status_label.setText(f'校验失败：{msg}')
 
     def validate(self) -> bool:
