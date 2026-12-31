@@ -176,7 +176,11 @@ def _match_entries(
     managed_ids: list[str] | None,
     written_ids: list[str] | None = None,
 ) -> list[EntryProgress]:
-    if written_ids is not None and len(written_ids) == len(entries) and len(entries) > 0:
+    if written_ids is not None and len(entries) > 0:
+        if len(written_ids) != len(entries):
+            # 映射与当前条目数量不一致（方案已变更或映射损坏）：归属不明，全部按未匹配处理，
+            # 不回退签名猜配，避免同签名跨阶段条目或同名手动计划被误计入进度
+            return [_make_entry_progress(entry, None, matched=False) for entry in entries]
         return _match_entries_by_written_ids(entries, live_items, written_ids)
     return _match_entries_by_signature(entries, live_items, managed_ids)
 
