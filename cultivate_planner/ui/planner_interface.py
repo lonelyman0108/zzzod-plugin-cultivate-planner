@@ -1662,7 +1662,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         unlocked_avatars = [a for a in snap.avatars if a.unlocked]
         unlocked_cnt = len(unlocked_avatars)
-        mapped_owned = sum(1 for a in unlocked_avatars if a.avatar_id in snap.avatar_materials)
+        mapped_owned = sum(1 for a in unlocked_avatars if snap.has_complete_core_mapping(a.avatar_id))
         denny = snap.inventory_by_name.get('丁尼', snap.inventory_by_id.get(10, 0))
         agent_exp = snap.inventory_by_name.get('资深调查员记录', snap.inventory_by_id.get(300003, 0))
         wp_exp = snap.inventory_by_name.get('音擎能源模块', snap.inventory_by_id.get(301003, 0))
@@ -1672,7 +1672,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         map_tip = (
             '已采集全部已拥有代理人的核心技高维数据与周本材料映射'
             if map_tone == 'green'
-            else '部分已拥有代理人未采集核心材料映射，可在浏览器采集器中重新执行全量采集'
+            else '部分已拥有代理人缺少完整核心材料映射，可在浏览器采集器中重新采集'
         )
         self.inventory_strip.set_items(
             [
@@ -2559,7 +2559,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
             self._snapshot.avatars,
             self._snapshot.weapon_catalog,
             existing=self._state.targets[target_idx],
-            mapped_avatar_ids=set(self._snapshot.avatar_materials.keys()),
+            mapped_avatar_ids=self._snapshot.complete_mapped_avatar_ids,
             weapon_policy=self._current_weapon_policy(),
             strip_mindscape_bonus=self._state.strip_mindscape_bonus,
             parent=self.window(),
@@ -2700,7 +2700,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
 
         av_map = {a.avatar_id: a for a in (self._snapshot.avatars if self._snapshot else [])}
         weapon_catalog = self._snapshot.weapon_catalog if self._snapshot else {}
-        mapped_ids = set(self._snapshot.avatar_materials.keys()) if self._snapshot else set()
+        mapped_ids = self._snapshot.complete_mapped_avatar_ids if self._snapshot else set()
         policy = self._current_weapon_policy()
         strip_bonus = self._state.strip_mindscape_bonus
         pal = get_palette()
@@ -2856,7 +2856,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
                 elif missing_boss_map:
                     core_txt = f'{core_cur} → {core_tgt} (未映射)'
                     core_tone = 'amber'
-                    core_tip = '该代理人需升级核心技，但快照未包含其核心材料映射；请在浏览器采集器中重新执行全量采集。'
+                    core_tip = '该代理人需升级核心技，但快照未包含完整核心材料映射；请在浏览器采集器中重新采集（未拥有角色请先在「未拥有」中加选）。'
                 else:
                     core_txt, core_tone, core_tip = f'{core_cur} → {core_tgt}', '', boss_tip
                 core_color = (

@@ -6,7 +6,10 @@ const { runInNewContext } = require('node:vm');
 
 const script = readFileSync(resolve(__dirname, '../userscript/zzz-onedragon-cultivate-exporter.user.js'), 'utf8');
 
-function setup(failureCode = 0, { storage = new Map(), uid = '12345678', region = 'test', acquired = false } = {}) {
+function setup(
+  failureConfig = 0,
+  { storage = new Map(), uid = '12345678', region = 'test', acquired = false, extraLocked = [] } = {}
+) {
   const elements = new Map();
   function element() {
     return {
@@ -30,7 +33,15 @@ function setup(failureCode = 0, { storage = new Map(), uid = '12345678', region 
     { avatar: { id: 101, name_mi18n: '已有' }, unlocked: true },
     { avatar: { id: 103, name_mi18n: '未拥有', rarity: 'S' } },
     { avatar: { id: 104, name_mi18n: '其他', rarity: 'A' } },
+    ...extraLocked,
   ];
+  const resolveFailure = payload => {
+    if (typeof failureConfig === 'function') return failureConfig(payload);
+    if (typeof failureConfig === 'number' && failureConfig !== 0 && payload.avatar_id === 102) {
+      return { retcode: failureConfig, message: '预告尚未开放' };
+    }
+    return null;
+  };
   const window = {
     XMLHttpRequest: class {},
     async fetch(url, init) {
@@ -45,8 +56,12 @@ function setup(failureCode = 0, { storage = new Map(), uid = '12345678', region 
         assert.match(url, /avatar_calc/);
         const payload = JSON.parse(init.body);
         calls.push(payload);
-        if (failureCode && payload.avatar_id === 102) {
-          return { ok: true, json: async () => ({ retcode: failureCode, message: '预告尚未开放' }) };
+        const fail = resolveFailure(payload);
+        if (fail) {
+          if (fail.httpStatus) {
+            return { ok: false, status: fail.httpStatus, json: async () => ({}) };
+          }
+          return { ok: true, json: async () => ({ retcode: fail.retcode, message: fail.message || '接口异常' }) };
         }
         data = {
           user_owns_materials: { 10: 200, 20: 6 },
@@ -76,13 +91,17 @@ function setup(failureCode = 0, { storage = new Map(), uid = '12345678', region 
   const showLocked = () => get('#od-filter-pills').click({
     target: { closest: () => ({ dataset: { filter: 'locked' } }) },
   });
+  const showUnlocked = () => get('#od-filter-pills').click({
+    target: { closest: () => ({ dataset: { filter: 'unlocked' } }) },
+  });
   const toggle = (id, checked) => get('#od-zzz-list').change({
     target: { dataset: { extraId: String(id) }, checked },
   });
   const clickMain = () => get('#od-collect-btn').click();
+  const clickRoster = () => get('#od-roster-btn').click();
   async function readRoster() {
     const previousCalls = calls.length;
-    await clickMain();
+    await clickRoster();
     assert.equal(calls.length, previousCalls);
     assert.equal(get('#od-collect-label').textContent, '开始采集材料', get('#od-status-text').textContent);
     assert.equal(get('#od-pipeline-pct').textContent, '待确认范围');
@@ -91,50 +110,72 @@ function setup(failureCode = 0, { storage = new Map(), uid = '12345678', region 
     assert.ok(!window.__odLastSnapshotJson);
   }
   async function collect() {
-    if (!requests.length) await readRoster();
     await clickMain();
     const status = get('#od-status-text').textContent;
     assert.ok(window.__odLastSnapshotJson, status);
     const counter = get('#od-probe-counter').textContent;
     return { snapshot: JSON.parse(window.__odLastSnapshotJson), calls, status, counter };
   }
-  return { get, showLocked, toggle, readRoster, clickMain, collect, requests, calls, role };
+  return { get, showLocked, showUnlocked, toggle, readRoster, clickMain, clickRoster, collect, requests, calls, role };
 }
 
-test('默认只查询已拥有角色的材料，图鉴仍保留全部代理人', async () => {
-  const { snapshot, calls, counter } = await setup().collect();
+test('默认单次点击直接串联读取名单并只采集已拥有角色，图鉴保留全部代理人', async () => {
+  const ui = setup();
+  assert.equal(ui.get('#od-collect-label').textContent, '采集快照数据');
+  assert.equal(ui.get('#od-collect-num').textContent, '1');
+  assert.equal(ui.get('#od-copy-num').textContent, '2');
+  const { snapshot, calls, counter } = await ui.collect();
   assert.deepEqual(calls.map(payload => payload.avatar_id), [101]);
   assert.equal(snapshot.avatars.length, 4);
   assert.deepEqual(Object.keys(snapshot.avatar_materials), ['101']);
   assert.equal(counter, '已采 1 / 1');
+  assert.equal(ui.get('#od-extra-tools').hidden, true);
+  assert.equal(ui.get('#od-copy-btn').disabled, false);
+  assert.equal(ui.get('#od-collect-label').textContent, '重新采集数据');
 });
 
-test('第一步读完名单自动展示未拥有，确认前不查材料，改选后复用练度', async () => {
+test('先读名单自动展示未拥有且确认前不查材料，完成后增删加选支持增量补采与零请求更新', async () => {
   const ui = setup();
   await ui.readRoster();
   assert.equal(ui.get('#od-extra-tools').hidden, false);
-  assert.equal(ui.get('#od-collect-num').textContent, '2');
-  assert.equal(ui.get('#od-copy-num').textContent, '3');
+  assert.equal(ui.get('#od-collect-num').textContent, '1');
+  assert.equal(ui.get('#od-copy-num').textContent, '2');
   assert.match(ui.requests[0], /avatar_basic_list/);
+
   ui.toggle(102, true);
   ui.toggle(103, true);
   ui.toggle(103, false);
   assert.equal(ui.calls.length, 0);
   assert.equal(ui.get('#od-stage2-detail').textContent, '已拥有 1 位 + 加选 1 位');
   assert.match(ui.get('#od-collect-sub').textContent, /共 2 位/);
+
   const { snapshot, calls, counter } = await ui.collect();
   assert.equal(ui.requests.filter(url => url.includes('avatar_basic_list')).length, 1);
   assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 102]);
   assert.deepEqual(snapshot.selected_avatar_ids, [101]);
   assert.equal(counter, '已采 2 / 2');
   assert.equal(ui.get('#od-copy-btn').disabled, false);
-  ui.toggle(102, false);
+
+  // 增选 103：旧快照失效，只增量补采 103（不重查 101/102，不重读名单）
+  ui.toggle(103, true);
   assert.equal(ui.get('#od-copy-btn').disabled, true);
   assert.equal(ui.get('#od-download-btn').disabled, true);
-  assert.equal(ui.get('#od-collect-label').textContent, '开始采集材料');
-  const next = await ui.collect();
-  assert.deepEqual(next.calls.map(payload => payload.avatar_id), [101, 102, 101]);
-  assert.deepEqual(Object.keys(next.snapshot.avatar_materials), ['101']);
+  assert.equal(ui.get('#od-collect-label').textContent, '补采新增材料');
+  assert.match(ui.get('#od-collect-sub').textContent, /补采 1 位 · 复用 2 位/);
+  const added = await ui.collect();
+  assert.deepEqual(added.calls.map(payload => payload.avatar_id), [101, 102, 103]);
+  assert.deepEqual(Object.keys(added.snapshot.avatar_materials), ['101', '102', '103']);
+  assert.equal(added.counter, '已采 3 / 3');
+
+  // 取消 102 和 103：旧快照失效，复用缓存零网络请求更新快照
+  ui.toggle(102, false);
+  ui.toggle(103, false);
+  assert.equal(ui.get('#od-copy-btn').disabled, true);
+  assert.equal(ui.get('#od-collect-label').textContent, '更新快照数据');
+  const trimmed = await ui.collect();
+  assert.deepEqual(trimmed.calls.map(payload => payload.avatar_id), [101, 102, 103]);
+  assert.deepEqual(Object.keys(trimmed.snapshot.avatar_materials), ['101']);
+  assert.equal(trimmed.counter, '已采 1 / 1');
   for (const api of ['avatar_basic_list', 'batch_avatar_detail_v2', 'item_list']) {
     assert.equal(ui.requests.filter(url => url.includes(api)).length, 1);
   }
@@ -152,9 +193,7 @@ test('未拥有按编号倒序，切换方向不影响已拥有的等级排序�
   sort.click();
   assert.match(sort.innerHTML, /编号升序/);
   assert.deepEqual(visibleIds(), [102, 103, 104]);
-  await ui.get('#od-filter-pills').click({
-    target: { closest: () => ({ dataset: { filter: 'unlocked' } }) },
-  });
+  await ui.showUnlocked();
   assert.match(sort.innerHTML, /等级降序/);
   await ui.showLocked();
   assert.deepEqual(visibleIds(), [102, 103, 104]);
@@ -164,13 +203,22 @@ test('未拥有按编号倒序，切换方向不影响已拥有的等级排序�
   assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 104]);
 });
 
-test('重新读取名单后仍需确认，不会自动重采', async () => {
+test('完成后点击重新读取名单停在待确认范围，点击重新采集数据清空缓存全量重采', async () => {
   const ui = setup();
   await ui.collect();
-  assert.equal(ui.get('#od-collect-label').textContent, '重新读取名单');
+  assert.equal(ui.get('#od-collect-label').textContent, '重新采集数据');
+  assert.equal(ui.get('#od-roster-label').textContent, '重新读取名单');
+
   await ui.readRoster();
   assert.equal(ui.requests.filter(url => url.includes('avatar_basic_list')).length, 2);
   assert.equal(ui.calls.length, 1);
+
+  await ui.collect();
+  assert.equal(ui.calls.length, 2);
+
+  await ui.collect();
+  assert.equal(ui.requests.filter(url => url.includes('avatar_basic_list')).length, 3);
+  assert.equal(ui.calls.length, 3);
 });
 
 test('阶段之间切换账号时先更新名单，等待新账号确认', async () => {
@@ -189,10 +237,10 @@ test('阶段之间切换账号时先更新名单，等待新账号确认', async
 
 test('停止读取后可以重试，连续点击不会越过确认步骤', async () => {
   const ui = setup();
-  const pending = ui.clickMain();
+  const pending = ui.clickRoster();
   ui.get('#od-stop-btn').click();
   await pending;
-  assert.equal(ui.get('#od-collect-label').textContent, '读取代理人名单');
+  assert.equal(ui.get('#od-collect-label').textContent, '采集快照数据');
   assert.equal(ui.get('#od-copy-btn').disabled, true);
   await Promise.all([ui.readRoster(), ui.clickMain()]);
   assert.equal(ui.calls.length, 0);
@@ -265,8 +313,8 @@ test('按搜索结果全选和清空不影响已拥有角色', async () => {
   assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 104]);
 });
 
-async function collectAll(failureCode) {
-  const ui = setup(failureCode);
+async function collectAll(failureConfig, options = {}) {
+  const ui = setup(failureConfig, options);
   await ui.showLocked();
   ui.get('#od-extra-all').click();
   return ui.collect();
@@ -296,9 +344,33 @@ test('单个预告不可用时仍能采集后续角色并保留已有库存', as
   assert.equal(counter, '已采 3 / 4');
 });
 
-test('登录过期时停止后续请求，允许导出已完成的部分', async () => {
-  const { snapshot, calls, status } = await collectAll(-100);
-  assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 102]);
+test('登录失效、风控校验与 HTTP 429 立即中止后续请求并保留已完成部分', async () => {
+  for (const [label, fail, expectedPattern] of [
+    ['登录 -100', { retcode: -100 }, /登录状态已失效/],
+    ['登录 10001', { retcode: 10001 }, /登录状态已失效/],
+    ['登录 -10001', { retcode: -10001 }, /登录状态已失效/],
+    ['风控 10035', { retcode: 10035 }, /触发风控校验/],
+    ['风控 10041', { retcode: 10041 }, /触发风控校验/],
+    ['风控 1034', { retcode: 1034 }, /触发风控校验/],
+    ['限流 429', { httpStatus: 429 }, /HTTP 429/],
+  ]) {
+    const { snapshot, calls, status } = await collectAll(payload => (payload.avatar_id === 102 ? fail : null));
+    assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 102], `${label} 不应继续请求后续角色`);
+    assert.deepEqual(Object.keys(snapshot.avatar_materials), ['101'], `${label} 应保留已完成部分`);
+    assert.match(status, expectedPattern, label);
+  }
+});
+
+test('连续 3 次未知数值 retcode 触发熔断，不再请求剩余代理人', async () => {
+  const { snapshot, calls, status } = await collectAll(
+    payload => (payload.avatar_id === 101 ? null : { retcode: 99999, message: '未知异常' }),
+    {
+      extraLocked: [
+        { avatar: { id: 105, name_mi18n: '第五位', rarity: 'S' } },
+      ],
+    }
+  );
+  assert.deepEqual(calls.map(payload => payload.avatar_id), [101, 102, 103, 104]);
   assert.deepEqual(Object.keys(snapshot.avatar_materials), ['101']);
-  assert.match(status, /登录状态已失效/);
+  assert.match(status, /连续 3 次接口异常/);
 });

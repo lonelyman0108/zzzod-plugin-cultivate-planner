@@ -321,7 +321,7 @@ class TargetEditDialog(MessageBoxBase):
         mapped_str = (
             '核心材料映射：已采集'
             if av.avatar_id in self._mapped_avatar_ids
-            else '核心材料映射：未采集（请在浏览器采集器中重新执行全量采集）'
+            else '核心材料映射：未完整采集（请在浏览器采集器中重新采集；未拥有角色请先在「未拥有」中加选）'
         )
         if not av.unlocked:
             self.current_info_label.setText(f'当前未拥有：按 Lv.1 初始练度估算全套材料 · {mapped_str}')
