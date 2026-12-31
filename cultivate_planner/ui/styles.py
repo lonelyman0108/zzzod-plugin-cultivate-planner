@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QFrame,
@@ -1623,6 +1623,7 @@ class PlanProgressCell(QWidget):
 
         self._bar = QProgressBar(self)
         self._bar.setObjectName('plannerRowProgressBar')
+        self._bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._bar.setRange(0, 1000)
         self._bar.setValue(round(ratio * 1000))
         self._bar.setTextVisible(False)
@@ -1679,11 +1680,13 @@ class PlanStageHeaderWidget(QFrame):
         accent_tone: str = 'blue',
         progress_text: str = '',
         progress_tone: str = 'muted',
+        sub_level: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName('plannerStageHeader')
         self._accent_tone = accent_tone
+        self._sub_level = sub_level
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1691,11 +1694,11 @@ class PlanStageHeaderWidget(QFrame):
 
         self._stripe = QFrame(self)
         self._stripe.setObjectName('plannerStageStripe')
-        self._stripe.setFixedWidth(4)
+        self._stripe.setFixedWidth(3 if sub_level else 4)
         outer.addWidget(self._stripe)
 
         body = QHBoxLayout()
-        body.setContentsMargins(10, 4, 16, 4)
+        body.setContentsMargins(18 if sub_level else 10, 4, 16, 4)
         body.setSpacing(8)
         body.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
@@ -1739,9 +1742,12 @@ class PlanStageHeaderWidget(QFrame):
     def refresh_theme(self) -> None:
         pal = get_palette()
         accent_spec = pal.tones.get(self._accent_tone, pal.tones['blue'])
+        header_bg = pal.card_bg if self._sub_level else pal.subtle_bg
+        title_size = '12.5px' if self._sub_level else '13px'
+        title_weight = '600' if self._sub_level else '700'
         self.setStyleSheet(
             f'QFrame#plannerStageHeader {{'
-            f' background-color: {pal.subtle_bg};'
+            f' background-color: {header_bg};'
             f' border-top: 1px solid {pal.subtle_border};'
             f' border-bottom: 1px solid {pal.subtle_border};'
             f' border-left: none; border-right: none;'
@@ -1752,7 +1758,7 @@ class PlanStageHeaderWidget(QFrame):
         )
         self.lead_badge.refresh_theme()
         self.title_label.setStyleSheet(
-            f'color: {pal.text_primary}; font-size: 13px; font-weight: 700; background: transparent; border: none;'
+            f'color: {pal.text_primary}; font-size: {title_size}; font-weight: {title_weight}; background: transparent; border: none;'
         )
         if self.subtitle_label is not None:
             self.subtitle_label.setStyleSheet(
@@ -1766,3 +1772,281 @@ class PlanStageHeaderWidget(QFrame):
             self.metrics_label.setStyleSheet(
                 f'color: {pal.text_secondary}; font-size: 12px; font-weight: 600; background: transparent; border: none;'
             )
+
+
+class PlanPhaseStrip(QFrame):
+    """刷本计划页「按养成阶段」模式的分阶段总览条（阶段名 / 人数 / 电量 / 状态 + 合计行）。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName('plannerPhaseStrip')
+        self._row_widgets: list[tuple[QWidget, BadgeLabel, QLabel, QLabel, QLabel, BadgeLabel]] = []
+        self._total_text: str = ''
+
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(12, 8, 12, 8)
+        self._root.setSpacing(5)
+
+        self._rows_host = QWidget(self)
+        self._rows_host.setStyleSheet('background: transparent; border: none;')
+        self._rows_layout = QVBoxLayout(self._rows_host)
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_layout.setSpacing(4)
+        self._root.addWidget(self._rows_host)
+
+        self.total_label = QLabel('', self)
+        self._root.addWidget(self.total_label)
+
+        self.setVisible(False)
+        self.refresh_theme()
+
+    def _clear_rows(self) -> None:
+        self._row_widgets.clear()
+        while self._rows_layout.count():
+            item = self._rows_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def set_phases(
+        self,
+        rows: list[tuple[str, str, str, str, str, str]],
+        total_text: str,
+    ) -> None:
+        """`rows` 项为 `(序号徽标, 阶段名, 人数文本, 电量文本, 状态文本, 状态色调)`。"""
+        self._clear_rows()
+        for badge_text, title, agents_text, stamina_text, status_text, status_tone in rows:
+            row_widget = QWidget(self._rows_host)
+            row_widget.setStyleSheet('background: transparent; border: none;')
+            lay = QHBoxLayout(row_widget)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(8)
+
+            badge = BadgeLabel(badge_text, tone='blue', compact=True, parent=row_widget)
+            lay.addWidget(badge)
+
+            title_lbl = QLabel(title, row_widget)
+            lay.addWidget(title_lbl)
+            lay.addStretch(1)
+
+            agents_lbl = QLabel(agents_text, row_widget)
+            lay.addWidget(agents_lbl)
+
+            stamina_lbl = QLabel(stamina_text, row_widget)
+            lay.addWidget(stamina_lbl)
+
+            tone = status_tone if status_tone in get_palette().tones else 'muted'
+            status_badge = BadgeLabel(status_text, tone=tone, compact=True, parent=row_widget)
+            lay.addWidget(status_badge)
+
+            self._rows_layout.addWidget(row_widget)
+            self._row_widgets.append((row_widget, badge, title_lbl, agents_lbl, stamina_lbl, status_badge))
+
+        self._total_text = total_text
+        self.total_label.setText(total_text)
+        self.total_label.setVisible(bool(total_text))
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        pal = get_palette()
+        self.setStyleSheet(
+            f'QFrame#plannerPhaseStrip {{'
+            f' background-color: {pal.subtle_bg};'
+            f' border: 1px solid {pal.subtle_border};'
+            f' border-radius: 8px;'
+            f'}}'
+        )
+        for _row_widget, badge, title_lbl, agents_lbl, stamina_lbl, status_badge in self._row_widgets:
+            badge.refresh_theme()
+            title_lbl.setStyleSheet(
+                f'color: {pal.text_primary}; font-size: 12.5px; font-weight: 700; background: transparent; border: none;'
+            )
+            agents_lbl.setStyleSheet(
+                f'color: {pal.text_muted}; font-size: 12px; background: transparent; border: none;'
+            )
+            stamina_lbl.setStyleSheet(
+                f'color: {pal.text_secondary}; font-size: 12px; font-weight: 600; background: transparent; border: none;'
+            )
+            status_badge.refresh_theme()
+        self.total_label.setStyleSheet(
+            f'color: {pal.text_secondary}; font-size: 12px; font-weight: 600; background: transparent; border: none;'
+        )
+
+_PHASE_ORDER_BADGES: tuple[str, ...] = ('①', '②', '③')
+
+
+class _PhaseOrderChip(QFrame):
+    """阶段顺序编辑器中的单张阶段卡片（点击选中，再点另一张卡片交换位置）。"""
+
+    def __init__(
+        self,
+        phase_key: str,
+        label: str,
+        editor: PhaseOrderEditor,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.phase_key = phase_key
+        self._editor = editor
+        self.setObjectName('phaseOrderChip')
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip('点击选中，再点击另一张阶段卡片交换两者的先后顺序')
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 3, 8, 3)
+        lay.setSpacing(5)
+
+        self.order_label = QLabel('', self)
+        self.order_label.setFixedWidth(16)
+        self.order_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.order_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.order_label)
+
+        self.name_label = QLabel(label, self)
+        self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.name_label)
+
+    def set_order_index(self, index: int, total: int) -> None:
+        self.order_label.setText(
+            _PHASE_ORDER_BADGES[index] if index < len(_PHASE_ORDER_BADGES) else str(index + 1)
+        )
+
+    def set_selected(self, selected: bool) -> None:
+        self.setProperty('selected', 'true' if selected else 'false')
+        style = self.style()
+        style.unpolish(self)
+        style.polish(self)
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self._editor.click_chip(self.phase_key)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class PhaseOrderEditor(QFrame):
+    """阶段顺序编辑器：三张阶段卡片横向排列，点选任意两张卡片即可交换先后顺序（支持任意排列）。"""
+
+    order_changed = Signal(list)
+
+    def __init__(
+        self,
+        items: list[tuple[str, str]] | tuple[tuple[str, str], ...],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName('phaseOrderEditor')
+        self.setStyleSheet('QFrame#phaseOrderEditor { background: transparent; border: none; }')
+        self._default_keys = [key for key, _ in items]
+        self._keys = list(self._default_keys)
+        self._chips: dict[str, _PhaseOrderChip] = {}
+        self._selected_key: str | None = None
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(5)
+        for key, label in items:
+            self._chips[key] = _PhaseOrderChip(key, label, self, self)
+        self.hint_label = QLabel('点选两张交换', self)
+        self.hint_label.setToolTip('先点击一张阶段卡片选中，再点击另一张卡片，两者位置立即互换')
+        self.refresh_theme()
+        self._relayout()
+        self.setToolTip('点击两张阶段卡片交换先后顺序，支持三阶段任意排列')
+
+    def order(self) -> list[str]:
+        return list(self._keys)
+
+    def selected_key(self) -> str | None:
+        return self._selected_key
+
+    def set_order(self, keys: list[str] | tuple[str, ...], *, emit: bool = False) -> None:
+        cleaned: list[str] = []
+        for key in keys:
+            key_text = str(key)
+            if key_text in self._chips and key_text not in cleaned:
+                cleaned.append(key_text)
+        for key in self._default_keys:
+            if key not in cleaned:
+                cleaned.append(key)
+        changed = cleaned != self._keys
+        self._keys = cleaned
+        self._selected_key = None
+        self._relayout()
+        if changed and emit:
+            self.order_changed.emit(list(self._keys))
+
+    def click_chip(self, key: str) -> None:
+        """点击阶段卡片：首次选中并高亮；再点另一张交换位置；再点自身取消选中。"""
+        if not self.isEnabled() or key not in self._keys:
+            return
+        if self._selected_key is None:
+            self._selected_key = key
+            self._refresh_selection()
+            return
+        if self._selected_key == key:
+            self._selected_key = None
+            self._refresh_selection()
+            return
+        first = self._keys.index(self._selected_key)
+        second = self._keys.index(key)
+        self._keys[first], self._keys[second] = self._keys[second], self._keys[first]
+        self._selected_key = None
+        self._relayout()
+        self.order_changed.emit(list(self._keys))
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            if not self.isEnabled() and self._selected_key is not None:
+                self._selected_key = None
+                self._refresh_selection()
+            self.refresh_theme()
+
+    def _refresh_selection(self) -> None:
+        for key, chip in self._chips.items():
+            chip.set_selected(key == self._selected_key)
+
+    def _relayout(self) -> None:
+        for chip in self._chips.values():
+            self._layout.removeWidget(chip)
+        self._layout.removeWidget(self.hint_label)
+        total = len(self._keys)
+        for idx, key in enumerate(self._keys):
+            chip = self._chips[key]
+            chip.set_order_index(idx, total)
+            self._layout.addWidget(chip)
+        self._layout.addWidget(self.hint_label)
+        self._refresh_selection()
+
+    def refresh_theme(self) -> None:
+        pal = get_palette()
+        blue = pal.tones['blue']
+        enabled = self.isEnabled()
+        chip_cursor = Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
+        chip_bg = pal.kpi_bg if enabled else pal.subtle_bg
+        chip_border = pal.card_border if enabled else pal.subtle_border
+        order_color = blue.text if enabled else pal.text_disabled
+        name_color = pal.text_primary if enabled else pal.text_disabled
+        hint_color = pal.text_muted if enabled else pal.text_disabled
+        for key in self._keys:
+            chip = self._chips[key]
+            chip.setCursor(chip_cursor)
+            chip.setStyleSheet(
+                f'QFrame#phaseOrderChip {{ background-color: {chip_bg};'
+                f' border: 1px solid {chip_border}; border-radius: 10px; }}'
+                f'QFrame#phaseOrderChip[selected="true"] {{ background-color: {blue.bg};'
+                f' border: 1px solid {blue.accent}; }}'
+            )
+            chip.order_label.setStyleSheet(
+                f'color: {order_color}; font-size: 12px; font-weight: 700; background: transparent; border: none;'
+            )
+            chip.name_label.setStyleSheet(
+                f'color: {name_color}; font-size: 12.5px; font-weight: 600;'
+                ' background: transparent; border: none;'
+            )
+        self.hint_label.setStyleSheet(
+            f'color: {hint_color}; font-size: 11.5px; background: transparent; border: none;'
+        )

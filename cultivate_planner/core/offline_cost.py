@@ -18,8 +18,12 @@ from dataclasses import dataclass
 from .material_map import normalize_material_name
 from .models import (
     NORMAL_SKILL_TYPES,
+    PHASE_AVATAR_KEY,
+    PHASE_SKILL_KEY,
+    PHASE_WEAPON_KEY,
     AvatarCalcResponse,
     AvatarDetail,
+    CostIssue,
     CultivateTarget,
     MaterialItem,
     ResolvedWeaponState,
@@ -514,6 +518,19 @@ def compute_avatar_consume_offline(
     name_to_id.setdefault('「仓鼠笼」访问器', HAMSTER_CAGE_ID)
 
     warnings: list[str] = []
+    cost_issues: list[CostIssue] = []
+
+    def add_issue(phase_key: str, message: str) -> None:
+        warnings.append(message)
+        cost_issues.append(
+            CostIssue(
+                avatar_id=detail.avatar_id,
+                avatar_name=detail.name or f'代理人#{detail.avatar_id}',
+                phase_key=phase_key,
+                message=message,
+            )
+        )
+
     avatar_bucket: dict[str, int] = {}
     skill_bucket: dict[str, int] = {}
     weapon_bucket: dict[str, int] = {}
@@ -551,7 +568,7 @@ def compute_avatar_consume_offline(
             if cert_names:
                 add(avatar_bucket, cert_names[tier - 1], cnt)
             else:
-                warnings.append(f'{detail.name}: 未知特性编号 profession={detail.profession}，无法计算认证章')
+                add_issue(PHASE_AVATAR_KEY, f'{detail.name}: 未知特性编号 profession={detail.profession}，无法计算认证章')
 
     # 2. 5 项普通技能 1..12
     chip_names = (
@@ -570,7 +587,7 @@ def compute_avatar_consume_offline(
             if chip_names:
                 add(skill_bucket, chip_names[tier - 1], cnt)
             else:
-                warnings.append(f'{detail.name}: 未知属性编号 element={detail.element_type}，无法计算技能芯片')
+                add_issue(PHASE_SKILL_KEY, f'{detail.name}: 未知属性编号 element={detail.element_type}，无法计算技能芯片')
             if cage:
                 add(skill_bucket, '「仓鼠笼」访问器', cage)
 
@@ -589,17 +606,19 @@ def compute_avatar_consume_offline(
         if boss_materials and boss_materials.expert_name:
             add(skill_bucket, boss_materials.expert_name, need_expert)
         else:
-            warnings.append(
+            add_issue(
+                PHASE_SKILL_KEY,
                 f'{detail.name}：快照未包含该代理人的核心技高维数据材料映射（缺 {need_expert} 个），'
-                f'请在浏览器采集器中重新执行全量采集'
+                f'请在浏览器采集器中重新执行全量采集',
             )
     if need_weekly > 0:
         if boss_materials and boss_materials.weekly_name:
             add(skill_bucket, boss_materials.weekly_name, need_weekly)
         else:
-            warnings.append(
+            add_issue(
+                PHASE_SKILL_KEY,
                 f'{detail.name}：快照未包含该代理人的周本核心材料映射（缺 {need_weekly} 个），'
-                f'请在浏览器采集器中重新执行全量采集'
+                f'请在浏览器采集器中重新执行全量采集',
             )
 
     # 4. 音擎等级 + 改装（经 resolve_effective_weapon 统一处理已装专武 / 仓库未装专武 / 手动指定）
@@ -633,8 +652,9 @@ def compute_avatar_consume_offline(
                 if mod_names:
                     add(weapon_bucket, mod_names[tier - 1], cnt)
                 else:
-                    warnings.append(
-                        f'音擎#{resolved_wp.weapon_id}: 未知特性 profession={resolved_wp.profession}，无法计算改装组件'
+                    add_issue(
+                        PHASE_WEAPON_KEY,
+                        f'音擎#{resolved_wp.weapon_id}: 未知特性 profession={resolved_wp.profession}，无法计算改装组件',
                     )
 
     def to_items(bucket: dict[str, int]) -> list[MaterialItem]:
@@ -655,5 +675,7 @@ def compute_avatar_consume_offline(
         weapon_consume=to_items(weapon_bucket),
         user_owns_materials={},
         coin_id=DENNY_ID,
+        avatar_name=detail.name or f'代理人#{detail.avatar_id}',
+        cost_issues=cost_issues,
     )
     return resp, warnings

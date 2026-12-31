@@ -483,3 +483,292 @@ def test_partial_core_mapping_is_not_counted_as_complete() -> None:
     assert snap.has_complete_core_mapping(103) is False
     assert snap.has_complete_core_mapping(104) is False
     assert snap.complete_mapped_avatar_ids == {101}
+
+
+# ─── 按养成阶段 A07–A08：空/部分/已齐/仅免费周本/仅沉底丁尼、缺失数据恢复 ────
+
+
+def _phase_single_agent_snapshot(
+    *,
+    inventory_by_name: dict[str, int] | None = None,
+    with_mapping: bool = True,
+    unlocked: bool = True,
+) -> CultivateSnapshot:
+    """妮可 60 级仅核心技 6→7（等级/音擎无需求）的最小快照；可切换核心映射与库存。"""
+    return CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'avatars': [
+                {
+                    'avatar_id': 1031,
+                    'name': '妮可',
+                    'rarity': 'A',
+                    'element_type': 205,
+                    'profession': 4,
+                    'unlocked': True,
+                    'level': 60,
+                    'promotes': 6,
+                    'rank': 6,
+                    'skills': {0: 11, 1: 11, 2: 11, 3: 11, 6: 11, 5: 6},
+                    'signature_weapon_id': 13103,
+                    'equipped_weapon': {
+                        'weapon_id': 13103, 'name': '聚宝箱', 'rarity': 'A', 'profession': 4,
+                        'level': 60, 'promotes': 5,
+                    },
+                }
+            ],
+            'weapons': [
+                {
+                    'weapon_id': 13103, 'name': '聚宝箱', 'rarity': 'A', 'profession': 4,
+                    'owned': [{'level': 60, 'promotes': 5}],
+                }
+            ],
+            'inventory': {},
+            'inventory_by_name': dict(inventory_by_name or {}),
+            'avatar_materials': (
+                {'1031': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '浊纹晶质'}}
+                if with_mapping
+                else {}
+            ),
+        }
+    )
+
+
+def _phase_core_target() -> CultivateTarget:
+    return CultivateTarget(
+        avatar_id=1031,
+        avatar_name='妮可',
+        target_level=60,
+        include_weapon=False,
+    )
+
+
+def test_phase_empty_partial_free_hunt_and_deferred_denny_states() -> None:
+    """A07：无目标/某段无需求/全部已齐/仅免费周本/仅沉底丁尼的状态与不写零场次计划。"""
+    from cultivate_planner.core.models import PhaseDennyPriority
+
+    target = _phase_core_target()
+    base = _phase_single_agent_snapshot()
+
+    # 1) 完全没勾选目标：沿用空状态，不生成三条“已完成”，不写任何条目
+    empty = plan_from_snapshot(
+        base,
+        [],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    assert empty.agent_stages == []
+    assert empty.charge_plan_entries == []
+    assert empty.notorious_hunt_entries == []
+    assert empty.total_stamina == 0
+    assert empty.material_lines == []
+
+    # 2) 仅技能核心有需求：等级与音擎阶段保留摘要但“无需培养/无条目”
+    partial = plan_from_snapshot(
+        base,
+        [target],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    assert [s.stage_key for s in partial.agent_stages] == [
+        'phase:avatar', 'phase:skill', 'phase:weapon',
+    ]
+    assert [s.agent_count for s in partial.agent_stages] == [0, 1, 0]
+    assert partial.agent_stages[0].already_fulfilled is True
+    assert partial.agent_stages[2].already_fulfilled is True
+    assert partial.agent_stages[0].total_stamina == 0
+    assert partial.agent_stages[2].total_stamina == 0
+    assert partial.charge_plan_entries
+    assert all(e.stage_key == 'phase:skill:agent:1031' for e in partial.charge_plan_entries)
+    assert all(s.phase_key == s.stage_key for s in partial.agent_stages)
+    assert [(s.stage_key, s.phase_key, s.order, s.total_stamina) for s in partial.phase_avatar_stages] == [
+        ('phase:skill:agent:1031', 'phase:skill', 1, 3580),
+    ]
+
+    # 3) 仅免费周本：其余材料全部备齐、周本缺 3 场（恰好免费额度），电量为 0 仍须展示场次
+    free_only = plan_from_snapshot(
+        _phase_single_agent_snapshot(
+            inventory_by_name={
+                '丁尼': 1_775_000,
+                '特化以太芯片': 175,
+                '高维数据：蚀梦残铁': 30,
+                '浊纹晶质': 1,
+            }
+        ),
+        [target],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    assert free_only.total_stamina == 0
+    assert all(s.total_stamina == 0 for s in free_only.agent_stages)
+    skill = free_only.agent_stages[1]
+    assert skill.agent_count == 1
+    assert skill.already_fulfilled is False  # 仍有未完成的周本需求，不能当作已齐
+    hunt = free_only.notorious_hunt_entries
+    assert [(e.stage_key, e.mission_type_name, e.plan_times) for e in hunt] == [
+        ('phase:skill:agent:1031', '魇缚者·叶释渊', 3),
+    ]
+    assert free_only.charge_plan_entries == []
+
+    # 4) 全部材料已齐：不生成任何条目、不写零场次计划，三个阶段摘要仍保留需求人数
+    full = plan_from_snapshot(
+        _phase_single_agent_snapshot(
+            inventory_by_name={
+                '丁尼': 1_775_000,
+                '特化以太芯片': 175,
+                '高维数据：蚀梦残铁': 30,
+                '浊纹晶质': 4,
+            }
+        ),
+        [target],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    assert full.charge_plan_entries == []
+    assert full.notorious_hunt_entries == []
+    assert full.total_stamina == 0
+    assert all(m.lack == 0 for m in full.material_lines)
+    assert [s.agent_count for s in full.agent_stages] == [0, 1, 0]
+    assert all(s.total_stamina == 0 for s in full.agent_stages)
+    assert all(stage.already_fulfilled for stage in full.agent_stages)
+
+    # 5) 仅沉底丁尼：其余全部备齐但丁尼为 0，丁尼只在末尾沉底段出现一次
+    no_denny = _phase_single_agent_snapshot(
+        inventory_by_name={
+            '特化以太芯片': 175,
+            '高维数据：蚀梦残铁': 30,
+            '浊纹晶质': 4,
+        }
+    )
+    sunk = plan_from_snapshot(
+        no_denny,
+        [target],
+        options=PlannerOptions(
+            schedule_mode=PlanScheduleMode.PHASE,
+            phase_denny_priority=PhaseDennyPriority.DENNY_GLOBAL_LAST,
+        ),
+    )
+    assert sunk.charge_plan_entries
+    assert all(e.stage_key == 'deferred_common' for e in sunk.charge_plan_entries)
+    assert all(e.mission_name == '赏金专项' and e.material_label == '丁尼' for e in sunk.charge_plan_entries)
+    assert all(s.total_stamina == 0 for s in sunk.agent_stages)
+    assert sunk.agent_stages[1].deferred_denny_lack == 1_775_000
+    assert not sunk.agent_stages[1].already_fulfilled
+    assert sunk.agent_stages[1].agent_count == 1
+    assert sunk.total_stamina > 0
+    assert sunk.notorious_hunt_entries == []
+
+    follow = plan_from_snapshot(
+        no_denny,
+        [target],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    assert follow.charge_plan_entries
+    assert all(e.stage_key == 'phase:skill:agent:1031' for e in follow.charge_plan_entries)
+    assert follow.agent_stages[1].deferred_denny_lack == 0
+    assert follow.total_stamina == sunk.total_stamina
+
+
+def _phase_unowned_snapshot(
+    *,
+    with_mapping: bool,
+    inventory_by_name: dict[str, int] | None = None,
+) -> CultivateSnapshot:
+    """未拥有角色星见雅（0 级、空技能）的快照，可按需附带核心/周本映射与库存。"""
+    return CultivateSnapshot.from_dict(
+        {
+            'schema': 'cultivate_snapshot_v1',
+            'avatars': [
+                {
+                    'avatar_id': 1091,
+                    'name': '星见雅',
+                    'rarity': 'S',
+                    'element_type': 202,
+                    'profession': 3,
+                    'unlocked': False,
+                    'level': 0,
+                    'promotes': 1,
+                    'rank': 0,
+                    'skills': {},
+                }
+            ],
+            'weapons': [],
+            'inventory': {},
+            'inventory_by_name': dict(inventory_by_name or {}),
+            'avatar_materials': (
+                {'1091': {'expert_name': '高维数据：蚀梦残铁', 'weekly_name': '浊纹晶质'}}
+                if with_mapping
+                else {}
+            ),
+        }
+    )
+
+
+def test_phase_missing_core_mapping_then_fixed() -> None:
+    """A08：未拥有角色核心映射缺失时等级正常计算、技能标明缺失；补齐后警告消失并参与扣库。"""
+    target = CultivateTarget(
+        avatar_id=1091,
+        avatar_name='星见雅',
+        target_level=60,
+        include_weapon=False,
+    )
+    broken = plan_from_snapshot(
+        _phase_unowned_snapshot(with_mapping=False),
+        [target],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    avatar_stage, skill_stage, weapon_stage = broken.agent_stages
+    assert avatar_stage.stage_key == 'phase:avatar'
+    assert avatar_stage.agent_count == 1
+    assert avatar_stage.total_stamina == 2640
+    assert avatar_stage.missing_agents == []
+    assert skill_stage.stage_key == 'phase:skill'
+    assert skill_stage.agent_count == 1
+    assert skill_stage.missing_agents == ['星见雅']
+    assert skill_stage.total_stamina == 4020
+    assert weapon_stage.already_fulfilled is True
+    assert any('核心技高维数据材料映射' in w and '星见雅' in w for w in broken.warnings)
+    assert any('周本核心材料映射' in w and '星见雅' in w for w in broken.warnings)
+    assert not any(e.category_name == '专业挑战室' for e in broken.charge_plan_entries)
+    assert broken.notorious_hunt_entries == []
+    assert not any(
+        m.name in ('高维数据：蚀梦残铁', '浊纹晶质') for m in broken.material_lines
+    )
+
+    fixed = plan_from_snapshot(
+        _phase_unowned_snapshot(with_mapping=True),
+        [target],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    assert fixed.warnings == []
+    assert fixed.agent_stages[1].missing_agents == []
+    assert fixed.agent_stages[1].total_stamina == 4500
+    expert_entries = [e for e in fixed.charge_plan_entries if e.category_name == '专业挑战室']
+    assert len(expert_entries) == 1
+    assert expert_entries[0].stage_key == 'phase:skill:agent:1091'
+    assert expert_entries[0].mission_type_name == '秽蚀·狛野真斗'
+    assert expert_entries[0].plan_times == 12
+    hunt_entries = [
+        e for e in fixed.notorious_hunt_entries if e.mission_type_name == '魇缚者·叶释渊'
+    ]
+    assert len(hunt_entries) == 1
+    assert hunt_entries[0].stage_key == 'phase:skill:agent:1091'
+    assert hunt_entries[0].plan_times == 9
+    fixed_lacks = {m.name: m.lack for m in fixed.material_lines}
+    assert fixed_lacks['高维数据：蚀梦残铁'] == 60
+    assert fixed_lacks['浊纹晶质'] == 9
+
+    # 补齐映射后对应材料参与扣库
+    stocked = plan_from_snapshot(
+        _phase_unowned_snapshot(
+            with_mapping=True,
+            inventory_by_name={'高维数据：蚀梦残铁': 10, '浊纹晶质': 5},
+        ),
+        [target],
+        options=PlannerOptions(schedule_mode=PlanScheduleMode.PHASE),
+    )
+    assert stocked.warnings == []
+    stocked_lacks = {m.name: m.lack for m in stocked.material_lines}
+    assert stocked_lacks['高维数据：蚀梦残铁'] == 50
+    assert stocked_lacks['浊纹晶质'] == 4
+    expert_stocked = [
+        e for e in stocked.charge_plan_entries if e.category_name == '专业挑战室'
+    ]
+    assert len(expert_stocked) == 1 and expert_stocked[0].plan_times == 10
+    assert stocked.agent_stages[1].total_stamina == 4420
