@@ -10,6 +10,7 @@ function setup(
   failureConfig = 0,
   {
     storage = new Map(),
+    scriptInfo,
     uid = '12345678',
     region = 'test',
     acquired = false,
@@ -118,10 +119,12 @@ function setup(
       return { ok: true, json: async () => ({ retcode: 0, data }) };
     },
   };
+  const body = element();
   runInNewContext(script, {
+    GM_info: scriptInfo,
     window, location: { hostname: 'act.mihoyo.com' }, AbortController,
     document: {
-      cookie: '', head: element(), body: element(), getElementById() { return null; },
+      cookie: '', head: element(), body, getElementById() { return null; },
       createElement: element, createDocumentFragment: element,
     },
     localStorage: {
@@ -162,6 +165,7 @@ function setup(
   }
   return {
     get,
+    panel: body.children.find(child => child.id === 'od-zzz-panel'),
     showLocked,
     showUnlocked,
     toggle,
@@ -600,7 +604,7 @@ const CATALOG_PROBES = JSON.parse(
   script.match(/const CATALOG_PROBE_IDS = (\[[^\]]+\]);/)[1]
 );
 
-function runCatalogScenario({ list, weapons, onFetch = null }) {
+function runCatalogScenario({ list, weapons, onFetch = null, scriptInfo }) {
   const elements = new Map();
   function element() {
     return {
@@ -657,10 +661,12 @@ function runCatalogScenario({ list, weapons, onFetch = null }) {
       return { ok: true, json: async () => ({ retcode: 0, data }) };
     },
   };
+  const body = element();
   runInNewContext(script, {
+    GM_info: scriptInfo,
     window, location: { hostname: 'act.mihoyo.com' }, AbortController,
     document: {
-      cookie: '', head: element(), body: element(), getElementById() { return null; },
+      cookie: '', head: element(), body, getElementById() { return null; },
       createElement: element, createDocumentFragment: element,
     },
     localStorage: {
@@ -944,4 +950,11 @@ test('Esc 键可收起面板且 FAB 状态点随采集中、就绪与重新读�
   assert.equal(fab.classList.contains('is-running'), false);
   assert.equal(fab.classList.contains('is-ready'), false);
   assert.equal(fabLabel.textContent, '采集至 OneDragon');
+});
+
+test('顶栏展示的采集脚本版本与 @version 元数据及 GM_info 一致', () => {
+  const version = script.match(/@version\s+(\S+)/)[1];
+  assert.ok(setup().panel.innerHTML.includes(`title="采集脚本版本">v${version}</span>`));
+  const managed = setup(0, { scriptInfo: { script: { version: '9.8.7' } } });
+  assert.ok(managed.panel.innerHTML.includes('title="采集脚本版本">v9.8.7</span>'));
 });

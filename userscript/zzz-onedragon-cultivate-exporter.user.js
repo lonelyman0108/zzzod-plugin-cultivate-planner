@@ -20,6 +20,7 @@
   'use strict';
 
   const SCHEMA_VERSION = 'cultivate_snapshot_v1';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '0.6.0';
   // @catalog-start (由 scripts/sync_game_catalog.py 自动同步，请勿手工改写)
   const CATALOG_PROBE_IDS = [1011, 1041, 1051, 1071, 1331, 1491, 1561, 1601, 1101, 1371, 1511, 1611, 1021, 1081, 1261, 1361, 1401, 1581];
   const CATALOG_KNOWN_IDS = new Set([1011, 1021, 1031, 1041, 1051, 1061, 1071, 1081, 1091, 1101, 1111, 1121, 1131, 1141, 1151, 1161, 1171, 1181, 1191, 1201, 1211, 1221, 1241, 1251, 1261, 1271, 1281, 1291, 1301, 1311, 1321, 1331, 1341, 1351, 1361, 1371, 1381, 1391, 1401, 1411, 1421, 1431, 1441, 1451, 1461, 1471, 1481, 1491, 1501, 1511, 1521, 1531, 1541, 1551, 1561, 1571, 1581, 1591, 1601, 1611, 1621, 1631, 1641, 1651, 1661, 1671]);
@@ -1745,7 +1746,7 @@
         <span class="od-brand-icon">${ICONS.logo}</span>
         <div class="od-title-wrap">
           <span class="od-title">OneDragon 养成快照采集器</span>
-          <span class="od-ver-pill">v0.6.0</span>
+          <span class="od-ver-pill" title="采集脚本版本">v${escapeHtml(SCRIPT_VERSION)}</span>
           <span class="od-role-pill" id="od-role-pill">未读取账号</span>
         </div>
         <button class="od-btn od-btn-ghost" type="button" id="od-close-btn" title="收起面板 (Esc)">${ICONS.close}<span>收起</span></button>

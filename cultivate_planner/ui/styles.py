@@ -251,6 +251,45 @@ class BadgeLabel(QLabel):
         )
 
 
+class ElidedBadgeLabel(BadgeLabel):
+    """窄窗口下中间省略防挤出同排按钮，完整内容仍可通过 text() 与悬停提示获取。"""
+
+    def __init__(
+        self,
+        text: str = '',
+        tone: str = 'muted',
+        *,
+        compact: bool = False,
+        bold: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(text, tone=tone, compact=compact, bold=bold, parent=parent)
+        self.setToolTip(text)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setToolTip(text)
+
+    def paintEvent(self, event) -> None:
+        rect = self.contentsRect()
+        elided = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, max(0, rect.width()))
+        if elided == self.text():
+            super().paintEvent(event)
+            return
+        # 仅绘制徽章边框与背景，避免 QLabel 先绘制一遍未省略的文本
+        QFrame.paintEvent(self, event)
+        pal = get_palette()
+        spec = pal.tones.get(self._tone, pal.tones['muted'])
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        painter.setFont(self.font())
+        painter.setPen(QColor(spec.text))
+        painter.drawText(rect, int(self.alignment()), elided)
+
+
 class KpiCard(QFrame):
     """顶部 KPI 指标卡：左侧 3px 语义强调色条 + 图标 + 标题 + 大号加粗数字 + 清晰副标。"""
 

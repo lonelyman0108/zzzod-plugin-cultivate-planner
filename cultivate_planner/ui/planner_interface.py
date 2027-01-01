@@ -117,9 +117,9 @@ from ..core.snapshot import CultivateSnapshot, SnapshotParseError, plan_from_sna
 from .snapshot_import_dialog import SnapshotImportDialog
 from .styles import (
     AgentNameCell,
-    BadgeLabel,
     CenteredBadgeCell,
     DungeonNameCell,
+    ElidedBadgeLabel,
     InventoryStrip,
     KpiCard,
     LevelProgressCell,
@@ -580,7 +580,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         title_lbl = SubtitleLabel('养成材料规划', card)
         top_row.addWidget(title_lbl)
 
-        self.status_badge = BadgeLabel('未导入快照', tone='muted', parent=card)
+        self.status_badge = ElidedBadgeLabel('未导入快照', tone='muted', parent=card)
         top_row.addWidget(self.status_badge)
         top_row.addStretch(1)
 
@@ -1180,7 +1180,7 @@ class CultivatePlannerInterface(VerticalScrollInterface, GroupIdMixin):
         split_status_lay = QHBoxLayout(split_status_wrap)
         split_status_lay.setContentsMargins(0, 0, 0, 0)
         split_status_lay.setSpacing(6)
-        self.card_split_status_badge = BadgeLabel(
+        self.card_split_status_badge = ElidedBadgeLabel(
             '4 卡/场（80 电量）· 每日 3 场零余留',
             tone='green',
             compact=False,
